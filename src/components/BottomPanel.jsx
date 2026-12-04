@@ -1,6 +1,7 @@
 import Icon from './Icon'
 import { useState, useEffect, useRef } from 'react'
 import Terminal from './Terminal'
+import Resizer from './Resizer'
 import { isDesktopApp } from '../lib/diskSave'
 
 const TABS = [
@@ -54,6 +55,7 @@ export default function BottomPanel({ open, onClose, consoleMessages, files, onF
 
   return (
     <div className="bottom-panel" style={open ? undefined : { display: 'none' }}>
+      <Resizer target=".bottom-panel" edge="top" min={90} max={640} storeKey="bottom" />
       <div className="bottom-tabs">
         {TABS.map((tab) => {
           const badge = tab.id === 'output' && messages.length > 0

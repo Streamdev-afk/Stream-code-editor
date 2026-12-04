@@ -21,6 +21,9 @@ import ProjectMenu from './components/ProjectMenu'
 import './App.css'
 import './modern.css'
 import './mobile.css'
+import './resize.css'
+import Resizer from './components/Resizer'
+import ChatHome from './components/ChatHome'
 import MobileLayout from './components/MobileLayout'
 import InputModal from './components/InputModal'
 import {
@@ -302,6 +305,8 @@ function AppInner() {
   }, [])
 const [showSidebar, setShowSidebar] = useState(() => localStorage.getItem('stream-sidebar') !== 'false')
 const [showAI, setShowAI] = useState(() => localStorage.getItem('stream-ai') !== 'false')
+  const [showEditor, setShowEditor] = useState(() => localStorage.getItem('stream-editor') !== 'false')
+  const chatMode = !showSidebar && !showEditor
 const [sidebarTab, setSidebarTab] = useState('explorer') // 'explorer' | 'search' | 'history'
 const [paletteMode, setPaletteMode] = useState(null) // null | 'files' | 'commands'
 const [pendingGotoLine, setPendingGotoLine] = useState(null) // { path, line }
@@ -1020,6 +1025,7 @@ const [showLogin, setShowLogin] = useState(false)
 
 useEffect(() => {
   localStorage.setItem('stream-ai', showAI)
+  try { localStorage.setItem('stream-editor', showEditor) } catch { /* ignore */ }
 }, [showAI])
 
 useEffect(() => {
@@ -1038,6 +1044,9 @@ useEffect(() => {
     } else if ((e.ctrlKey || e.metaKey) && e.key === 'j') {
       e.preventDefault()
       setBottomOpen((o) => !o)
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'e') {
+      e.preventDefault()
+      setShowEditor((s) => !s)
     } else if ((e.ctrlKey || e.metaKey) && e.key === 'i') {
       e.preventDefault()
       setShowAI((s) => !s)
@@ -1777,6 +1786,13 @@ case 'importZip': setShowImport(true); break
                 <Icon name="menu" size={18} />
               </button>
               <button
+                className={`topbar-btn icon ${showEditor ? 'active' : ''}`}
+                onClick={() => setShowEditor((s) => !s)}
+                title="Toggle editor (Ctrl+E). Close the editor and file tree to get the full chat screen"
+              >
+                <Icon name="file" size={18} />
+              </button>
+              <button
                 className={`topbar-btn icon ${showAI ? 'active' : ''}`}
                 onClick={() => setShowAI((s) => !s)}
                 title="Toggle AI panel (Ctrl+I)"
@@ -1965,7 +1981,7 @@ case 'importZip': setShowImport(true); break
   />
 ) : (
   <div
-    className="main"
+    className={`main${chatMode ? ' chat-mode' : ''}${!showEditor ? ' no-editor' : ''}`}
     data-drop={dropPanel || ''}
     style={{ '--o-sidebar': panelOrder.indexOf('sidebar'), '--o-editor': panelOrder.indexOf('editor'), '--o-ai': panelOrder.indexOf('ai') }}
     onDragOverCapture={onPanelDragOver}
@@ -1973,6 +1989,7 @@ case 'importZip': setShowImport(true); break
   >
     {showSidebar && (
       <div className="sidebar-wrap" data-panel="sidebar">
+        <Resizer target=".main > .sidebar-wrap" edge="auto" min={170} max={640} storeKey="sidebar" />
         <div className="sidebar-tabs">
           <div className="panel-grip" draggable title="Drag to move the side bar" onDragStart={(e) => { e.dataTransfer.setData('text/panel', 'sidebar'); e.dataTransfer.effectAllowed = 'move' }}>⠿</div>
           {sbOrder.map((id) => (
@@ -2046,6 +2063,21 @@ case 'importZip': setShowImport(true); break
         </div>
       </div>
     )}
+    {chatMode && (
+      <ChatHome
+        sessions={sessionStore.sessions}
+        activeId={sessionStore.activeSessionId}
+        onSelect={handleSelectSession}
+        onNew={handleNewSession}
+        onDelete={handleDeleteSession}
+        onSettings={() => setShowSettings(true)}
+        user={user}
+        planName={planInfo.plan ? String(planInfo.plan).replace(/^./, (c) => c.toUpperCase()) : 'Free'}
+        onLogin={() => setShowLogin(true)}
+        account={<UserMenu />}
+      />
+    )}
+    {showEditor && (
     <div className="editor-pane" data-panel="editor">
       <div className="editor-flash" key={`${viewMode}:${activeFile}`} aria-hidden="true" />
       {viewMode === 'code' ? (
@@ -2102,7 +2134,9 @@ case 'importZip': setShowImport(true); break
         />
       )}
     </div>
-    {showAI && (
+    )}
+    {(showAI || chatMode) && <Resizer target=".main > .aichat" edge="auto" min={280} max={900} storeKey="ai" />}
+    {(showAI || chatMode) && (
       <AIChat
         onFixFailed={fixFailed}
         pendingRequest={pendingAi}
