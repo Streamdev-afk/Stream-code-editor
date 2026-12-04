@@ -34,3 +34,6 @@ body.rz-dragging iframe { pointer-events: none; }
 .chat-home .ch-btn { text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,.03); color: inherit; cursor: pointer; }
 .chat-home .ch-btn:hover { background: rgba(255,255,255,.07); }
 .chat-home .ch-plan { font-size: 12px; opacity: .75; }
+
+.model-group-title { position: sticky; top: -6px; z-index: 2; background: var(--bg-elevated, #151821); }
+.model-menu { scrollbar-width: thin; }
