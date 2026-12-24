@@ -34,6 +34,7 @@ import AIDropdown from './components/AIDropdown'
 import CommandPalette from './components/CommandPalette'
 import SearchPanel from './components/SearchPanel'
 import SettingsModal from './components/SettingsModal'
+import CoworkMode, { ModeSwitch, loadMode, saveMode } from './components/CoworkMode'
 import { loadSettings, saveSettings } from './lib/settings'
 import { applyTheme } from './lib/theme'
 import HistoryPanel from './components/HistoryPanel'
@@ -298,8 +299,8 @@ function AppInner() {
   useEffect(() => subscribeAgents(() => setAgentTick((x) => x + 1)), [])
   const [probCount, setProbCount] = useState({ e: 0, w: 0 })
   useEffect(() => {
-    const a = (e) => setEdInfo(e.detail)
-    const b = (e) => { const l = e.detail || []; setProbCount({ e: l.filter((x) => x.sev === 'error').length, w: l.filter((x) => x.sev !== 'error').length }) }
+    const a = (e) => setEdInfo((p) => { const d = e.detail; return p && d && p.line === d.line && p.col === d.col && p.selChars === d.selChars && p.tab === d.tab && p.eol === d.eol ? p : d })
+    const b = (e) => { const l = e.detail || []; const ne = l.filter((x) => x.sev === 'error').length; const nw = l.length - ne; setProbCount((p) => (p && p.e === ne && p.w === nw ? p : { e: ne, w: nw })) }
     window.addEventListener('qoders-editor-info', a); window.addEventListener('qoders-problems', b)
     return () => { window.removeEventListener('qoders-editor-info', a); window.removeEventListener('qoders-problems', b) }
   }, [])
@@ -312,6 +313,8 @@ const [paletteMode, setPaletteMode] = useState(null) // null | 'files' | 'comman
 const [pendingGotoLine, setPendingGotoLine] = useState(null) // { path, line }
 const [settings, setSettings] = useState(() => loadSettings())
 const [showSettings, setShowSettings] = useState(false)
+  const [appMode, setAppModeState] = useState(loadMode) // 'chat' = tell the AI, it works in steps; 'code' = the editor
+  const setAppMode = (m) => { saveMode(m); setAppModeState(m) }
   const [showLink, setShowLink] = useState(false)
   const [linkActions, setLinkActions] = useState([]) // proposals from a connected ION character
   const [hasLinks, setHasLinks] = useState(false)
@@ -936,7 +939,13 @@ const [showLogin, setShowLogin] = useState(false)
   }))
 }
 
-  useEffect(() => { saveFiles(files) }, [files])
+  // saving every file to the browser on every key press froze typing: wait until you pause
+  useEffect(() => {
+    const t = setTimeout(() => saveFiles(files), 700)
+    const now = () => saveFiles(files)
+    window.addEventListener('pagehide', now)
+    return () => { clearTimeout(t); window.removeEventListener('pagehide', now) }
+  }, [files])
 
   useEffect(() => {
   if (isMobile) {
@@ -1093,12 +1102,12 @@ useEffect(() => {
       ...f,
       [activeFile]: { ...f[activeFile], content: newContent },
     }))
-    setDirty((d) => new Set(d).add(activeFile))
+    setDirty((d) => (d.has(activeFile) ? d : new Set(d).add(activeFile)))
   }
 
   const updateFileContent = (path, newContent) => {
     setFiles((f) => ({ ...f, [path]: { ...f[path], content: newContent } }))
-    setDirty((d) => new Set(d).add(path))
+    setDirty((d) => (d.has(path) ? d : new Set(d).add(path)))
   }
   const gotoLine = (line) => window.dispatchEvent(new CustomEvent('qoders-goto', { detail: { line, col: 1 } }))
 
@@ -1741,6 +1750,67 @@ case 'importZip': setShowImport(true); break
     />
   )
 
+  if (appMode === 'chat' && !isMobile) {
+    return (
+      <>
+        <CoworkMode
+          sessions={sessionStore.sessions}
+          activeId={sessionStore.activeSessionId}
+          onSelect={handleSelectSession}
+          onNew={handleNewSession}
+          onDelete={handleDeleteSession}
+          onRename={handleRenameSession}
+          files={files}
+          setFiles={setFiles}
+          messages={messages}
+          setMessages={setMessages}
+          projectId={activeSession.id}
+          projectTitle={activeSession.title}
+          settings={settings}
+          setSettings={setSettings}
+          onSettings={() => setShowSettings(true)}
+          onUpgrade={handleUpgrade}
+          onLogin={() => setShowLogin(true)}
+          user={user}
+          planName={planInfo.plan ? String(planInfo.plan).replace(/^./, (c) => c.toUpperCase()) : 'Free'}
+          account={<UserMenu />}
+          diskFolder={diskFolder}
+          onChooseFolder={diskChoose}
+          onSaveFile={(p, c) => saveToDisk(activeSession.id, p, c, { askFolder: false })}
+          onOpenFile={(path) => {
+            setOpenTabs((t) => (t.includes(path) ? t : [...t, path]))
+            setActiveFile(path)
+            setViewMode('code')
+            setShowEditor(true)
+            setAppMode('code')
+          }}
+          onMode={setAppMode}
+          pushHistory={pushHistory}
+        />
+        {showSettings && (
+          <SettingsModal
+            settings={settings}
+            onChange={setSettings}
+            onClose={() => setShowSettings(false)}
+            onUpgrade={handleUpgrade}
+            onOpenRules={openRulesFile}
+            hasRules={!!rulesPath}
+            isMobile={false}
+            onManage={handleManageBilling}
+            onPush={() => { setShowSettings(false); setAppMode('code'); handleGitHubPush() }}
+            onPull={() => { setShowSettings(false); setAppMode('code'); handleGitHubPull() }}
+            onLink={() => { setShowSettings(false); setAppMode('code'); setShowLink(true) }}
+            testAfterApply={testAfterApply}
+            onTestToggle={setTestAfterApply}
+            disk={{ folder: diskFolder, canPick: canPickFolder(), choose: diskChoose, saveAll: diskSaveAll }}
+          />
+        )}
+        {showLogin && <LoginModal onClose={() => setShowLogin(false)} />}
+        <DesktopUpdater />
+      </>
+    )
+  }
+
   return (
     <div className={`app ${isMobile ? 'm-on' : ''}`}>
       {!isMobile && <div className="topbar">
@@ -1749,6 +1819,7 @@ case 'importZip': setShowImport(true); break
             <div className="logo-dot" />
             <span className="logo-text">ION Qoders</span>
           </div>
+          <ModeSwitch mode="code" onChange={setAppMode} />
           <ProjectMenu
             canSave={!!activeFile}
             canRevert={history.length > 0}

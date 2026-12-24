@@ -64,6 +64,50 @@ const Editor = forwardRef(function Editor(
   const monacoRef = useRef(null)
   const formattedRef = useRef('')
 
+  // Typing stays inside the editor. The rest of the app hears about it a moment later, so the
+  // whole window is not redrawn (and every file saved) on every single key press.
+  const [local, setLocal] = useState(code)
+  const pend = useRef(null) // { val, fn }: the newest text and the setter of the file it belongs to
+  const sentRef = useRef(code)
+  const timerRef = useRef(null)
+  const flushNow = () => {
+    clearTimeout(timerRef.current)
+    timerRef.current = null
+    const p = pend.current
+    if (!p) return
+    pend.current = null
+    sentRef.current = p.val
+    p.fn?.(p.val)
+  }
+  useEffect(() => {
+    if (code === sentRef.current) return
+    // the file changed or something else (the AI) rewrote it: let go of the old text first
+    flushNow()
+    sentRef.current = code
+    setLocal(code)
+  }, [code])
+  useEffect(() => {
+    const onKey = (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') flushNow() }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pagehide', flushNow)
+    window.addEventListener('beforeunload', flushNow)
+    window.addEventListener('qoders-flush-editor', flushNow)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pagehide', flushNow)
+      window.removeEventListener('beforeunload', flushNow)
+      window.removeEventListener('qoders-flush-editor', flushNow)
+      flushNow()
+    }
+  }, [])
+  const onType = (val) => {
+    const v = val ?? ''
+    setLocal(v)
+    pend.current = { val: v, fn: setCode }
+    clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(flushNow, 160)
+  }
+
   // AI sometimes returns code crammed onto a few very long lines: tidy it with Monaco's formatter
   useEffect(() => {
     const text = code || ''
@@ -177,10 +221,16 @@ const Editor = forwardRef(function Editor(
     window.addEventListener('stream-theme-change', onThemeChange)
 
     // live info for the status bar + Problems panel
-    const emitInfo = () => {
+    const emitInfoNow = () => {
       const p = editor.getPosition(); const m = editor.getModel(); if (!p || !m) return
       const sel = editor.getSelection()
       window.dispatchEvent(new CustomEvent('qoders-editor-info', { detail: { line: p.lineNumber, col: p.column, selChars: sel && !sel.isEmpty() ? m.getValueInRange(sel).length : 0, tab: m.getOptions().tabSize, eol: m.getEOL() === '\r\n' ? 'CRLF' : 'LF' } }))
+    }
+    // the status bar does not need every cursor step: say it once the cursor settles
+    let infoT = null
+    const emitInfo = () => {
+      if (infoT) return
+      infoT = setTimeout(() => { infoT = null; emitInfoNow() }, 140)
     }
     const emitMarkers = () => {
       try {
@@ -276,6 +326,7 @@ const Editor = forwardRef(function Editor(
       },
     })
 
+    editor.onDidBlurEditorText(flushNow)
     editor.focus()
   }
 
@@ -303,8 +354,8 @@ const Editor = forwardRef(function Editor(
       height="100%"
       defaultLanguage={language}
       language={language}
-      value={code}
-      onChange={(val) => setCode?.(val ?? '')}
+      value={local}
+      onChange={onType}
       onMount={handleMount}
       options={{
         fontSize: settings?.fontSize ?? 14,
@@ -313,8 +364,8 @@ const Editor = forwardRef(function Editor(
         minimap: { enabled: settings?.minimap ?? false },
         scrollBeyondLastLine: false,
         smoothScrolling: settings?.smoothScrolling ?? true,
-        cursorBlinking: settings?.smoothScrolling ? 'smooth' : 'blink',
-        cursorSmoothCaretAnimation: settings?.smoothScrolling ? 'on' : 'off',
+        cursorBlinking: 'blink',
+        cursorSmoothCaretAnimation: 'off',
         padding: { top: 16, bottom: 16 },
         renderLineHighlight: 'none',
         roundedSelection: true,
