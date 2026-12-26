@@ -599,12 +599,12 @@ export function isOverviewQuestion(text) {
 
 
 // Asks the server for a short plain explanation of changes that were really applied.
-export async function summarizeChanges({ originalPrompt, changes, model, behavior, failed = [] }) {
+export async function summarizeChanges({ originalPrompt, changes, model, behavior, failed = [], overview = false }) {
   const persona = await loadActivePersona().catch(() => '')
   const res = await apiFetch(`${API_BASE}/api/agent/summarize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ originalPrompt, changes, model, behavior, persona, failed }),
+    body: JSON.stringify({ originalPrompt, changes, model, behavior, persona, failed, overview }),
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const j = await res.json()

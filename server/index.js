@@ -849,7 +849,7 @@ For React:
 - import React from 'https://esm.sh/react@18'
 - import { createRoot } from 'https://esm.sh/react-dom@18/client'
 - NEVER bare imports like import React from 'react'
-- JSX in .jsx files. Entry: HTML with <div id="root"></div> + <script type="module" src="main.jsx"></script>${QUALITY_GUIDE}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req)}${askBlock(req, 'json')}${FILE_BLOCKS}`
+- JSX in .jsx files. Entry: HTML with <div id="root"></div> + <script type="module" src="main.jsx"></script>${QUALITY_GUIDE}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req)}${askBlock(req, 'json')}${studioBrief(req)}${FILE_BLOCKS}`
 
   const conversation = Array.isArray(history)
     ? history.slice(-20).map((m) => ({ role: m.role, content: m.text || m.content || '' }))
@@ -1028,6 +1028,17 @@ Split the work between ${n} workers, so no single worker runs out of context and
 - Add a top-level "contract": a short plain text (max 12 lines) listing the shared names all workers must use: ids, class names, file names, function names, data shapes. Workers cannot see each other's files while building, so the contract is how they stay consistent.
 - Use ${Math.max(3, n)} to ${n * 3} steps total, and use at least 2 lanes when the task has 2+ files.`
 
+// Chats mode ("studio"): the person hands over a whole job, so build it properly, not the bare minimum
+const STUDIO_BRIEF = `
+
+## STUDIO MODE (this overrides any rule above about adding only what was literally asked)
+- Be creative and complete, like a senior product designer and developer. A "website" means a real multi-page site (for example Home, About, Services or Menu, Contact) with shared navigation and footer, unless they asked for one page.
+- Modern design: a clear visual identity (colour palette, type pairing), a strong hero, several distinct sections, cards, spacing that breathes, hover states, subtle scroll and entrance animations, working mobile layout, accessible contrast.
+- Write believable copy that fits the subject, never lorem ipsum. Do not invent real people, reviews, awards or contact details; use obviously replaceable placeholders for those.
+- Shared styles go in one CSS file and shared behaviour in one JS file. Every link and button must do something.
+- When planning, give each page its own step (up to 8 steps) and describe in plain words what that step will look like.`
+const studioBrief = (req) => (req.body?.studio === true ? STUDIO_BRIEF : '')
+
 app.post('/api/agent/plan', async (req, res) => {
   const { prompt, files, activeFile, history, model, thinking, behavior } = req.body
   const team = req.body.team === true
@@ -1083,7 +1094,7 @@ Preview supports HTML/CSS/JS + React (via https://esm.sh/react@18 CDN imports).
 - Interactive apps → React with CDN imports
 - Games/3D → canvas/WebGL or Three.js from CDN
 
-No markdown. No fences. No prose outside JSON.${QUALITY_GUIDE}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req)}${askBlock(req, 'json')}${JSON_ONLY}${req.body.strict ? '\n\nThe last answer had no usable steps. This time the "steps" array MUST contain at least one step with an id, title, description and files.' : ''}`
+No markdown. No fences. No prose outside JSON.${QUALITY_GUIDE}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req)}${askBlock(req, 'json')}${studioBrief(req)}${JSON_ONLY}${req.body.strict ? '\n\nThe last answer had no usable steps. This time the "steps" array MUST contain at least one step with an id, title, description and files.' : ''}`
 
   const conversation = Array.isArray(history)
     ? history.slice(-10).map((m) => ({ role: m.role, content: m.text || m.content || '' }))
@@ -1210,7 +1221,7 @@ For React:
 - NEVER use bare imports.
 - JSX in .jsx files. HTML entry: <div id="root"></div> + <script type="module" src="main.jsx"></script>
 
-${QUALITY_GUIDE}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req, true)}${FILE_BLOCKS}${req.body.strict ? '\n\n## IMPORTANT\nYour previous answer could not be read. Follow the REPLY FORMAT exactly: small JSON first, then one <<<FILE path>>> ... <<<END>>> block per file. No thinking out loud. Keep every file as short as it can be while still working.' : ''}\n\nFiles that already exist in the project are listed below. Never write a file again unless this step needs to change it.`
+${QUALITY_GUIDE}${studioBrief(req)}${shellPart(ex)}${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}${rulesBlock(req, true)}${FILE_BLOCKS}${req.body.strict ? '\n\n## IMPORTANT\nYour previous answer could not be read. Follow the REPLY FORMAT exactly: small JSON first, then one <<<FILE path>>> ... <<<END>>> block per file. No thinking out loud. Keep every file as short as it can be while still working.' : ''}\n\nFiles that already exist in the project are listed below. Never write a file again unless this step needs to change it.`
 
   const USER = (ex
     ? `Original user request: ${originalPrompt || '(unknown)'}\n\nFile index (contents are NOT shown${ex.noShell ? ', names only so you do not clash with them' : ', read what you need with the shell'}):\n${ex.index}\n${ex.obs ? `\nCommand outputs so far:\n${ex.obs}\n` : ''}`
@@ -1261,7 +1272,16 @@ app.post('/api/agent/summarize', async (req, res) => {
     const list = changes.slice(0, 12).map((c) =>
       `- ${String(c.kind).slice(0, 12)} ${String(c.path).slice(0, 120)}${c.note ? ` (${String(c.note).slice(0, 80)})` : ''}\n${String(c.excerpt || '').slice(0, 900)}`
     ).join('\n\n')
-    const SYSTEM = `You explain code changes to the person who asked for them, like a friendly developer finishing a job.
+    const overview = req.body.overview === true
+    const OVERVIEW = `You just finished a job for someone. Tell them about it like a designer handing over the work.
+Rules:
+- Use ONLY the CHANGES below. Never invent anything, and never say you ran, tested or previewed it.
+- Sum up what you made as a whole: what it is, how it looks and what they can do with it. Do NOT go through the files one by one and do not list file names.
+- 2 or 3 short paragraphs or up to 4 "- " bullets, plain simple words, no headings, no emoji, no code.
+- Mention a limitation only if there is a real one you can see (for example a form that does not send anywhere yet, or placeholder text or pictures). If there is none, say nothing about limitations.
+- End with one or two concrete ideas for what to do next, as a question.
+- If a FAILED list is given, say plainly what you could not finish and that they can reply "fix it".${getBehavioralPrefix(behavior)}${personaBlock(req.body.persona)}`
+    const SYSTEM = overview ? OVERVIEW : `You explain code changes to the person who asked for them, like a friendly developer finishing a job.
 Rules:
 - Use ONLY the CHANGES below. Describe what each file now does or what was changed in it. Never mention anything that is not in CHANGES.
 - Never say you ran, tested, previewed or verified anything. If something should be checked, say what to check in one short sentence.
