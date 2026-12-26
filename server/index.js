@@ -1036,7 +1036,8 @@ const STUDIO_BRIEF = `
 - Modern design: a clear visual identity (colour palette, type pairing), a strong hero, several distinct sections, cards, spacing that breathes, hover states, subtle scroll and entrance animations, working mobile layout, accessible contrast.
 - Write believable copy that fits the subject, never lorem ipsum. Do not invent real people, reviews, awards or contact details; use obviously replaceable placeholders for those.
 - Shared styles go in one CSS file and shared behaviour in one JS file. Every link and button must do something.
-- When planning, give each page its own step (up to 8 steps) and describe in plain words what that step will look like.`
+- When planning, give each page its own step (up to 8 steps) and describe in plain words what that step will look like.
+- When carrying out a step, make "explanation" 3 to 6 short sentences saying exactly what you changed in this step: the parts you added, the design choices and how they behave.`
 const studioBrief = (req) => (req.body?.studio === true ? STUDIO_BRIEF : '')
 
 app.post('/api/agent/plan', async (req, res) => {

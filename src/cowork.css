@@ -298,3 +298,21 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 /* the sidebar is always on screen on wide windows, so this button is only for narrow ones */
 .cw .cw-top .cw-burger { display: none; }
 @media (max-width: 860px) { .cw .cw-top .cw-burger { display: inline-grid; place-items: center; } }
+
+/* each step opens to show everything the AI did in it */
+.cw .cw-step { display: block; }
+.cw .cw-step-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; color: inherit; }
+.cw .cw-step-row:disabled { cursor: default; }
+.cw-step-row .cw-step-title { flex: 1; min-width: 0; }
+.cw-step-count { flex: none; font-size: 11.5px; color: var(--mut); }
+.cw-step-chev { color: var(--mut); transition: transform .2s; }
+.cw-step-chev.on { transform: rotate(180deg); }
+.cw-log { list-style: none; margin: 6px 0 4px 11px; padding: 0 0 0 23px; border-left: 1px solid var(--line); max-height: 320px; overflow-y: auto; }
+.cw-log li { position: relative; padding: 3px 0; font-size: 13px; line-height: 1.45; color: var(--mut); animation: cw-in .25s ease both; }
+.cw-log li::before { content: ''; position: absolute; left: -26px; top: 10px; width: 5px; height: 5px; border-radius: 50%; background: var(--mut); }
+.cw-log li.file { color: var(--ink); }
+.cw-log li.ok::before { background: var(--accent, #10b981); }
+.cw-log li.bad, .cw-log li.bad::before { color: #e5484d; }
+.cw-log li.bad::before { background: #e5484d; }
+.cw-log small { display: block; font-size: 12px; opacity: .8; white-space: pre-wrap; overflow-wrap: anywhere; }
+@keyframes cw-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
