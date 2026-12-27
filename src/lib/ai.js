@@ -303,6 +303,46 @@ export async function executeStep(args, onChunk, onStatus) {
   throw lastErr
 }
 
+// Lets the AI use ION's tools before a step. onTool is called as each one starts and finishes.
+// Anything going wrong here (an older server, say) just means the step runs without tool notes.
+export async function gatherTools({ task, files, project }, onTool) {
+  try {
+    let size = 0
+    const send = {}
+    for (const [p, f] of Object.entries(files || {})) {
+      if (IGNORED.test(p)) continue
+      size += (f?.content || '').length
+      if (size > 1500000) break
+      send[p] = { content: f?.content || '' }
+    }
+    const res = await apiFetch(`${API_BASE}/api/agent/tools`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task, project, files: send, web: getWeb() }),
+      signal: AbortSignal.timeout(150000),
+    })
+    if (!res.ok) return ''
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = '', notes = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split('\n\n')
+      buffer = parts.pop() || ''
+      for (const line of parts) {
+        if (!line.startsWith('data: ')) continue
+        try {
+          const j = JSON.parse(line.slice(6))
+          if (j.tool) onTool?.(j.tool)
+          if (j.notes) notes = j.notes
+        } catch { /* [DONE] */ }
+      }
+    }
+    return notes
+  } catch { return '' }
+}
+
 // Helpers the chat panel uses to read the project the same way
 export const shouldExplore = (files) => projectChars(files) > SMALL_PROJECT_CHARS
 export { buildIndex, runForAI, trimObservations, MAX_SHELL_ROUNDS, postStream }

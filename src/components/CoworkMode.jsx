@@ -8,7 +8,7 @@ import ActivityLog from './ActivityLog'
 import AskModal, { normalizeAsk } from './AskModal'
 import { useAuth } from '../lib/auth'
 import { landmarks, streamingFiles, describeCommand, changeSize, lineCount } from '../lib/worklog'
-import { planTask, streamAgent, executeStep, summarizeChanges } from '../lib/ai'
+import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools } from '../lib/ai'
 import { resolveOp, remapOps } from '../lib/ops'
 import { getLanguageFromPath } from '../lib/fs'
 import { THEMES } from '../lib/settings'
@@ -88,50 +88,44 @@ function Dots() {
   return <span className="cw-dots" aria-hidden="true"><i /><i /><i /></span>
 }
 
-function StepIcon({ status }) {
-  if (status === 'done') return <span className="cw-step-ic done"><Icon name="check" size={12} /></span>
-  if (status === 'error') return <span className="cw-step-ic err"><Icon name="close" size={12} /></span>
-  if (status === 'running') return <span className="cw-step-ic run"><Dots /></span>
-  return <span className="cw-step-ic wait" />
+const count = (n, one, many) => (n ? (n === 1 ? one : many.replace('{n}', n)) : '')
+const didWhat = (log) => {
+  const n = (w) => log.filter((l) => l.what === w).length
+  const parts = [
+    count(n('created'), 'created a file', 'created {n} files'),
+    count(n('edited'), 'edited a file', 'edited {n} files'),
+    count(n('removed'), 'removed a file', 'removed {n} files'),
+    count(n('command'), 'ran a command', 'ran {n} commands'),
+    count(n('tool'), 'used a tool', 'used {n} tools'),
+  ].filter(Boolean)
+  return parts.join(', ')
 }
 
-function Steps({ steps, onRetry }) {
-  const [picked, setPicked] = useState({}) // step id -> open or closed, when the person has chosen
-  if (!steps?.length) return null
-  const done = steps.filter((s) => s.status === 'done').length
+/** One step as a small dropdown: what it is and what was done; opens to every action. */
+function StepLine({ step, at, total, onRetry }) {
+  const [picked, setPicked] = useState(null)
+  const log = step.log || []
+  const open = picked ?? step.status === 'error'
+  const did = didWhat(log)
   return (
-    <div className="cw-steps cw-glass">
-      <div className="cw-steps-head">
-        <span>{done === steps.length ? 'All steps done' : `Step ${Math.min(done + 1, steps.length)} of ${steps.length}`}</span>
-        <div className="cw-progress"><div style={{ width: `${(done / steps.length) * 100}%` }} /></div>
-      </div>
-      {steps.map((s) => {
-        const log = s.log || []
-        const open = picked[s.id] ?? (s.status === 'running' || s.status === 'error')
-        return (
-          <div key={s.id} className={`cw-step ${s.status}`}>
-            <button className="cw-step-row" disabled={!log.length} aria-expanded={open} onClick={() => setPicked((p) => ({ ...p, [s.id]: !open }))}>
-              <StepIcon status={s.status} />
-              <span className="cw-step-title">{s.title}</span>
-              {log.length > 0 && <span className="cw-step-count">{log.length} actions</span>}
-              {log.length > 0 && <Icon name="chevronDown" size={14} className={`cw-step-chev ${open ? 'on' : ''}`} />}
-            </button>
-            {open && log.length > 0 && (
-              <ol className="cw-log">
-                {log.map((l, i) => (
-                  <li key={i} className={l.kind || ''}>
-                    <span>{l.text}</span>
-                    {l.detail && <small>{l.detail}</small>}
-                  </li>
-                ))}
-              </ol>
-            )}
-          </div>
-        )
-      })}
-      {steps.some((s) => s.status === 'error') && onRetry && (
-        <button className="cw-retry" onClick={onRetry}>Try the failed steps again</button>
+    <div className={`cw-sl ${step.status}`}>
+      <button className="cw-sl-sum" aria-expanded={open} onClick={() => setPicked(!open)}>
+        {step.status === 'running' && <Dots />}
+        {step.status === 'error' && <Icon name="warn" size={13} />}
+        <span>{step.status === 'running' ? `Step ${at} of ${total}: ${step.title}` : step.title}{did && <em> · {did}</em>}</span>
+        <Icon name="chevronRight" size={14} className={`cw-sl-chev ${open ? 'on' : ''}`} />
+      </button>
+      {open && (
+        <ol className="cw-log">
+          {log.map((l, i) => (
+            <li key={i} className={l.kind || ''}>
+              <span>{l.text}</span>
+              {l.detail && <small>{l.detail}</small>}
+            </li>
+          ))}
+        </ol>
       )}
+      {step.status === 'error' && onRetry && <button className="cw-retry" onClick={onRetry}>Try again</button>}
     </div>
   )
 }
@@ -266,7 +260,7 @@ export default function CoworkMode({
       const key = extra.key || text + (extra.detail || '')
       if (seen.has(key) || seen.size >= 80) return
       seen.add(key)
-      patchAssistant(id, (x) => ({ steps: (x.steps || []).map((s) => (s.id === stepId ? { ...s, log: [...(s.log || []), { text, detail: extra.detail, kind: extra.kind }] } : s)) }))
+      patchAssistant(id, (x) => ({ steps: (x.steps || []).map((s) => (s.id === stepId ? { ...s, log: [...(s.log || []), { text, detail: extra.detail, kind: extra.kind, what: extra.what }] } : s)) }))
     }
   }
 
@@ -332,11 +326,12 @@ export default function CoworkMode({
     await syncToDisk(paths, current)
     for (const o of ops) {
       const path = o.newPath || o.path
-      log?.(`${o.type === 'delete_file' ? 'Removed' : 'Saved'} ${path}`, { detail: changeSize(before[o.path], o.type === 'delete_file' ? null : current[path]?.content), kind: 'ok' })
+      log?.(`${o.type === 'delete_file' ? 'Removed' : 'Saved'} ${path}`, { detail: changeSize(before[o.path], o.type === 'delete_file' ? null : current[path]?.content), kind: 'ok', what: o.type === 'delete_file' ? 'removed' : before[o.path] === undefined ? 'created' : 'edited' })
     }
     if (diskFolder && paths.length) log?.(`Copied to your folder “${diskFolder.name}”`, { kind: 'ok' })
     ops.forEach((o) => changed.set(o.newPath || o.path, o.type))
-    if (ops.length) addEvent(id, { type: 'act', items: actItems(ops, before, current) })
+    // inside a step the step's own log has this already
+    if (ops.length && !log) addEvent(id, { type: 'act', items: actItems(ops, before, current) })
     return paths
   }
 
@@ -347,7 +342,8 @@ export default function CoworkMode({
       if (ABORT.stop) break
       const now = nowLine(id)
       patchStep(id, s.id, { status: 'running' })
-      addEvent(id, { type: 'say', text: s.description ? `${s.title}. ${s.description}` : s.title })
+      if (s.description) addEvent(id, { type: 'say', text: s.description })
+      addEvent(id, { type: 'step', stepId: s.id })
       now('Thinking about this step')
       const log = logger(id, s.id)
       const began = Date.now()
@@ -355,20 +351,28 @@ export default function CoworkMode({
       if (s.files?.length) log(`Files to work on: ${s.files.join(', ')}`)
       const have = Object.keys(current).filter((p) => !p.endsWith('.gitkeep'))
       log(have.length ? `Checking what is already in the project (${have.length} file${have.length === 1 ? '' : 's'})` : 'Starting from an empty project', { detail: have.slice(0, 12).join(', ') || undefined })
+      now('Picking the tools for this step')
+      const toolNotes = await gatherTools(
+        { task: `Request: ${prompt}\nThis step: ${s.title}. ${s.description || ''}\nFiles in the project: ${have.join(', ') || 'none yet'}`, files: current, project: activeId },
+        (t) => {
+          if (t.status === 'running') now(t.label)
+          else log(t.label, { detail: t.detail, what: 'tool', kind: t.status === 'failed' ? 'bad' : 'file', key: `tool:${t.id}` })
+        },
+      )
+      now('Thinking about this step')
       log('Asked the AI to do this step and waiting for the first lines')
       const follow = watch(log, now)
       const reads = []
       try {
         const result = await executeStep(
           {
-            step: s, plan, allSteps: plan.steps, files: current, activeFile: null, studio: true,
+            step: s, plan, allSteps: plan.steps, files: current, activeFile: null, studio: true, toolNotes,
             model: settings.model, team: false, teamSize: 0, lane: 1, contract: plan.contract,
             thinking: settings.thinking || 'medium', originalPrompt: prompt, behavior: settings.behavior || 'friendly',
           },
           (_c, full) => follow(full),
-          (cmd) => { reads.push(cmd); now(describeCommand(cmd)); log(describeCommand(cmd), { detail: cmd }) },
+          (cmd) => { reads.push(cmd); now(describeCommand(cmd)); log(describeCommand(cmd), { detail: cmd, what: 'command' }) },
         )
-        if (reads.length) addEvent(id, { type: 'act', items: reads.map((c) => ({ kind: 'terminal', title: describeCommand(c), detail: c })) })
         now('Saving the changes')
         // short replies arrive in one go, so note anything the live watcher did not catch
         for (const o of result.operations || []) {
@@ -386,7 +390,6 @@ export default function CoworkMode({
         const why = String(err?.message || err).slice(0, 160)
         patchStep(id, s.id, { status: 'error' })
         log('This step stopped', { detail: why, kind: 'bad' })
-        addEvent(id, { type: 'act', items: [{ kind: 'warn', title: `Could not finish: ${s.title}`, detail: why }] })
         break
       }
     }
@@ -447,7 +450,13 @@ export default function CoworkMode({
         // a question, or the planner had nothing: ask the agent directly
         patchAssistant(id, { phase: 'thinking' })
         now('Thinking')
-        const res = await streamAgent(common, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => { now(describeCommand(cmd)); addEvent(id, { type: 'act', items: [{ kind: 'terminal', title: describeCommand(cmd), detail: cmd }] }) })
+        const used = []
+        const toolNotes = CASUAL.test(prompt) ? '' : await gatherTools(
+          { task: `Request: ${prompt}\nFiles in the project: ${Object.keys(current).join(', ') || 'none yet'}`, files: current, project: activeId },
+          (t) => { if (t.status === 'running') now(t.label); else used.push({ kind: t.status === 'failed' ? 'warn' : 'search', title: t.label, detail: t.detail }) },
+        )
+        if (used.length) addEvent(id, { type: 'act', items: used })
+        const res = await streamAgent({ ...common, toolNotes }, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => { now(describeCommand(cmd)); addEvent(id, { type: 'act', items: [{ kind: 'terminal', title: describeCommand(cmd), detail: cmd }] }) })
         const ops = clean(current, res.operations)
         const q = !ops.length ? normalizeAsk(res.ask) : null
         if (q) {
@@ -746,10 +755,30 @@ export default function CoworkMode({
                   const cut = !live && ['thinking', 'planning', 'working'].includes(m.phase)
                   return (
                     <div key={m.id || i} className="cw-msg ai">
-                      {m.steps?.length > 0 && <Steps steps={m.steps} onRetry={!running && PLANS[m.id] ? () => retry(m.id) : null} />}
-                      {(m.events || []).map((ev, k) => ev.type === 'say'
-                        ? <p key={k} className="cw-say">{ev.text}</p>
-                        : <ActivityLog key={k} items={ev.items} />)}
+                      {(() => {
+                        const steps = m.steps || []
+                        const events = m.events || []
+                        const line = (stepId, key) => {
+                          const n = steps.findIndex((x) => x.id === stepId)
+                          return n < 0 ? null : <StepLine key={key} step={steps[n]} at={n + 1} total={steps.length} onRetry={!running && PLANS[m.id] ? () => retry(m.id) : null} />
+                        }
+                        const placed = new Set(events.filter((e) => e.type === 'step').map((e) => e.stepId))
+                        const shown = new Set()
+                        return (
+                          <>
+                            {events.map((ev, k) => {
+                              if (ev.type === 'say') return <p key={k} className="cw-say">{ev.text}</p>
+                              if (ev.type !== 'step') return <ActivityLog key={k} items={ev.items} />
+                              // a retried step keeps its first place
+                              if (shown.has(ev.stepId)) return null
+                              shown.add(ev.stepId)
+                              return line(ev.stepId, k)
+                            })}
+                            {/* chats saved before steps had their own place */}
+                            {m.phase !== 'working' && steps.filter((x) => !placed.has(x.id)).map((x) => line(x.id, `old-${x.id}`))}
+                          </>
+                        )
+                      })()}
                       {live && <div className="cw-now"><Dots /><span>{m.now || 'Working'}</span></div>}
                       {cut && <div className="cw-answer">This job was interrupted. Send “continue” to carry on.</div>}
                       {!live && m.text && <div className={`cw-answer ${m.phase === 'error' ? 'err' : ''}`}><RichText text={m.text} /></div>}

@@ -316,3 +316,15 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 .cw-log li.bad::before { background: #e5484d; }
 .cw-log small { display: block; font-size: 12px; opacity: .8; white-space: pre-wrap; overflow-wrap: anywhere; }
 @keyframes cw-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+/* steps are small dropdown lines in the conversation, not a box */
+.cw .cw-sl { margin: -10px 0; }
+.cw .cw-sl-sum { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 2px 0; text-align: left; font-size: 14px; color: var(--mut); }
+.cw .cw-sl-sum:hover { color: var(--ink); }
+.cw-sl-sum em { font-style: normal; opacity: .8; }
+.cw-sl-sum .cw-dots { flex: none; transform: scale(.7); }
+.cw-sl-chev { flex: none; transition: transform .2s; }
+.cw-sl-chev.on { transform: rotate(90deg); }
+.cw-sl.error .cw-sl-sum { color: #e5484d; }
+.cw-sl .cw-log { margin: 6px 0 4px 3px; max-height: 360px; }
+.cw-sl .cw-retry { margin-top: 6px; }
