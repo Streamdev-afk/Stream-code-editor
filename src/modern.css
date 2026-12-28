@@ -1492,3 +1492,6 @@ html:not([data-liquid="off"]) .chat-msg { animation: liquid-msg .4s var(--spring
 .cg-row button,.cg-row a{flex:1;text-align:center;font-size:11px;padding:4px 0;border-radius:6px;border:1px solid var(--border,#444);background:transparent;color:inherit;cursor:pointer;text-decoration:none}
 .cg-row button.add{background:var(--accent,#10b981);color:#04130d;border-color:transparent;font-weight:600}
 .cg-by{font-size:10px;opacity:.6;padding:0 6px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* search box at the top of the model list */
+.model-search { display: block; width: calc(100% - 12px); margin: 2px 6px 6px; padding: 7px 10px; border-radius: 9px; border: 1px solid rgba(128, 128, 128, .35); background: transparent; color: inherit; font: inherit; font-size: 13px; }

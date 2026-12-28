@@ -116,9 +116,137 @@ CATALOG.push(
     best: 'Tiny and fast chat', weak: 'Simple tasks only' },
   { key: 'xksensenova68flashlite', providers: ['xkiro'], fixed: { xkiro: 'sensenova/sensenova-6.8-flash-lite' }, match: /^$/, label: 'Sensenova 6.8 Flash Lite (xKiro)', tier: 'free', cost: 1, speed: 5, power: 1, badge: 'fast',
     best: 'Very light, quick answers', weak: 'Simple tasks only' },
-  { key: 'xkbigpickle', providers: ['xkiro'], fixed: { xkiro: 'stealth/big-pickle' }, match: /^$/, label: 'Big Pickle (xKiro)', tier: 'free', cost: 1, speed: 3, power: 3, badge: 'alt',
-    best: 'Mystery model, everyday coding', weak: 'Can miss details on big tasks' },
 )
+
+// Newer free models on xKiro. Stealth and "contributor" models may keep what is sent to them.
+const XK_FREE = [
+  ['stealth/crux-alpha:free', 'Crux Alpha', 'free', 3],
+  ['stealth/glyph-cluster:free', 'Glyph Cluster', 'free', 3],
+  ['stealth/iceman:free', 'Iceman', 'free', 3],
+  ['reflection/beam-contributor:free', 'Beam Contributor', 'free', 3],
+  ['recursive/flint-v1.1:free', 'Flint 1.1', 'free', 3],
+  ['openai/gpt-6-luna:free', 'GPT-6 Luna', 'go', 3],
+  ['openai/gpt-5.6-luna:free', 'GPT-5.6 Luna', 'go', 3],
+  ['openai/gpt-6.1-terra:free', 'GPT-6.1 Terra', 'plus', 4],
+  ['openai/gpt-5.6-terra:free', 'GPT-5.6 Terra', 'plus', 4],
+]
+
+// Every other xKiro model costs real money on the xKiro account, so these stay hidden until XKIRO_PAID=1 is set.
+// Some also need a bigger plan on xKiro itself. Number = output price in US dollars per million tokens.
+const XK_PAID = `
+openai/gpt-6.3-astra|GPT-6.3 Astra|40
+openai/gpt-6.2-astra|GPT-6.2 Astra|40
+openai/gpt-6-astra|GPT-6 Astra|50
+openai/gpt-6.2-sol|GPT-6.2 Sol|10
+openai/gpt-6.1-sol|GPT-6.1 Sol|10
+openai/gpt-6-sol|GPT-6 Sol|10
+openai/gpt-5.6-sol|GPT-5.6 Sol|30
+openai/gpt-6.1-terra|GPT-6.1 Terra (paid)|5
+openai/gpt-5.6-terra|GPT-5.6 Terra (paid)|12
+openai/gpt-6-luna|GPT-6 Luna (paid)|0.5
+openai/gpt-5.6-luna|GPT-5.6 Luna (paid)|1.2
+anthropic/claude-fable-5-2|Claude Fable 5.2|40
+anthropic/claude-fable-5-1|Claude Fable 5.1|50
+anthropic/claude-fable-5|Claude Fable 5|50
+anthropic/claude-opus-5.5|Claude Opus 5.5|20
+anthropic/claude-opus-5|Claude Opus 5|25
+anthropic/claude-opus-4.8|Claude Opus 4.8|25
+anthropic/claude-opus-4.7|Claude Opus 4.7|25
+anthropic/claude-opus-4.6|Claude Opus 4.6|25
+anthropic/claude-opus-4.5|Claude Opus 4.5|25
+anthropic/claude-sonnet-5.5|Claude Sonnet 5.5|10
+anthropic/claude-sonnet-5|Claude Sonnet 5|10
+anthropic/claude-sonnet-4.6|Claude Sonnet 4.6|15
+anthropic/claude-haiku-5.5|Claude Haiku 5.5|0.5
+anthropic/claude-haiku-4.5|Claude Haiku 4.5|5
+google/gemini-4-neon|Gemini 4 Neon|15
+google/gemini-4-carbon|Gemini 4 Carbon|20
+google/gemini-4-argon|Gemini 4 Argon|20
+google/gemini-4-hydrogen|Gemini 4 Hydrogen|7.5
+google/gemini-3.8-flash|Gemini 3.8 Flash|3.75
+x-ai/grok-4.7|Grok 4.7|3
+x-ai/grok-4.6|Grok 4.6|3
+x-ai/grok-4.5|Grok 4.5|3
+moonshotai/kimi-k3.1-pro|Kimi K3.1 Pro|10
+moonshotai/kimi-k3|Kimi K3|16
+moonshotai/kimi-k2.7-code-highspeed|Kimi K2.7 Code Highspeed|8
+deepseek/deepseek-v4.1-flash-1214|DeepSeek V4.1 Flash 1214|1.2
+deepseek/deepseek-v4.1-flash|DeepSeek V4.1 Flash|1.2
+deepseek/deepseek-v4-flash-0731|DeepSeek V4 Flash 0731|0.6
+deepseek/deepseek-v4-pro|DeepSeek V4 Pro|1.98
+deepseek/deepseek-v4-flash|DeepSeek V4 Flash|1.2
+deepseek/deepseek-v3.2|DeepSeek V3.2|0.6
+deepseek/deepseek-chat-v3.1|DeepSeek Chat V3.1|0.95
+z-ai/glm-5.4|GLM 5.4|4.4
+z-ai/glm-5.3|GLM 5.3|4.4
+z-ai/glm-5.3-flash|GLM 5.3 Flash|0.5
+z-ai/glm-5.3-flashx|GLM 5.3 FlashX|1.25
+z-ai/glm-5.3-flashx-legal|GLM 5.3 FlashX Legal|1.25
+z-ai/glm-5.2|GLM 5.2|4.4
+z-ai/glm-5.1|GLM 5.1|4.4
+z-ai/glm-5-turbo|GLM 5 Turbo|4
+z-ai/glm-5|GLM 5|3.2
+z-ai/glm-5v-turbo|GLM 5V Turbo|4
+minimax/minimax-m4|MiniMax M4|3.1
+minimax/minimax-m3.1-flash|MiniMax M3.1 Flash|0.6
+minimax/minimax-m3|MiniMax M3|1.2
+minimax/minimax-m2.7|MiniMax M2.7|1.8
+minimax/minimax-m2.7-highspeed|MiniMax M2.7 Highspeed|2.4
+minimax/minimax-m2.5|MiniMax M2.5|1.2
+minimax/minimax-m2.5-highspeed|MiniMax M2.5 Highspeed|2.4
+minimax/minimax-m2.1|MiniMax M2.1|1.2
+minimax/minimax-m2.1-highspeed|MiniMax M2.1 Highspeed|2.4
+minimax/minimax-m2|MiniMax M2|1.2
+tencent/hy4|Hy4|2.501
+tencent/hy4-flash|Hy4 Flash|0.281
+tencent/hy4-preview|Hy4 Preview|2.501
+tencent/hy3|Hy3|0.58
+tencent/hy-mt3-30b-a3b|Hy MT3 30B|0.295
+tencent/hy-mt3-7b|Hy MT3 7B|0.295
+tencent/hy-mt3-1.8b|Hy MT3 1.8B|0.177
+xiaomi/mimo-v2.6-pro|MiMo V2.6 Pro|0.87
+xiaomi/mimo-v2.6-flash|MiMo V2.6 Flash|0.28
+qwen/qwen4-max|Qwen4 Max|4.275
+qwen/qwen3.8-max-prime|Qwen3.8 Max Prime|12
+qwen/qwen3.8-max|Qwen3.8 Max (paid)|6
+qwen/qwen3.8-2.4t-a95b|Qwen3.8 2.4T|6
+qwen/qwen3.7-max|Qwen3.7 Max (paid)|4.425
+qwen/qwen3.7-plus|Qwen3.7 Plus (paid)|1.28
+qwen/qwen3.6-plus|Qwen3.6 Plus (paid)|1.95
+qwen/qwen3.6-flash|Qwen3.6 Flash|1.125
+qwen/qwen3.6-27b|Qwen3.6 27B (paid)|2.43
+qwen/qwen3.5-397b-a17b|Qwen3.5 397B (paid)|3.6
+qwen/qwen3.5-plus|Qwen3.5 Plus (paid)|1.8
+qwen/qwen3.5-122b-a10b|Qwen3.5 122B|2.08
+qwen/qwen3.5-27b|Qwen3.5 27B|2.6
+qwen/qwen3-coder|Qwen3 Coder|1
+qwen/qwen3-coder-flash|Qwen3 Coder Flash|0.975
+qwen/qwen3-vl-235b-a22b-instruct|Qwen3 VL 235B|1.9
+qwen/qwen3-vl-8b-instruct|Qwen3 VL 8B|0.75
+inclusionai/ling-3.1-flash-1019|Ling 3.1 Flash 1019|0.9
+inclusionai/ling-3.1-flash|Ling 3.1 Flash|0.9
+meta/muse-spark-1.3|Muse Spark 1.3|4.25
+meta/muse-spark-1.3-contributor|Muse Spark 1.3 Contributor|0.2
+meta/muse-spark-1.2|Muse Spark 1.2|4.25
+meta/muse-spark-1.2-contributor|Muse Spark 1.2 Contributor|0.2
+meta/muse-spark-open|Muse Spark Open|4.25
+nvidia/nemotron-3.5-super-vl|Nemotron 3.5 Super VL|0.5
+nvidia/nemotron-3-ultra|Nemotron 3 Ultra|2.4
+nvidia/nemotron-3-nano-omni|Nemotron 3 Nano Omni|0.2
+meituan/longcat-2.0|LongCat 2.0|3
+`.trim().split('\n').map((l) => l.split('|'))
+
+const xkKey = (kind, id) => `xk${kind}${id.replace(/:free$/, '').split('/').pop().replace(/[^a-z0-9]/gi, '')}`
+const xk = (kind, id, label, tier, cost, power, speed, best, weak, paid) => ({
+  key: xkKey(kind, id), providers: ['xkiro'], fixed: { xkiro: id }, match: /^$/, label: `${label} (xKiro)`, tier, cost, speed, power,
+  badge: power >= 5 ? 'max' : power === 4 ? 'pro' : speed >= 4 ? 'fast' : 'alt', best, weak, paid,
+})
+CATALOG.push(...XK_FREE.map(([id, label, tier, power]) => xk('f', id, label, tier, tier === 'plus' ? 2 : 1, power, 3, 'Free on xKiro, everyday coding', /stealth|contributor/.test(id) ? 'May keep what you send' : 'Free offer, may end', false)))
+CATALOG.push(...XK_PAID.map(([id, label, price]) => {
+  const p = Number(price)
+  const [tier, cost, power, speed] = p <= 1.5 ? ['go', 1, 2, 5] : p <= 5 ? ['plus', 3, 3, 3] : p <= 12 ? ['pro', 5, 4, 3] : ['max', 10, 5, 2]
+  return xk('p', id, label, tier, cost, power, speed, power >= 4 ? 'Hard coding and big projects' : power === 3 ? 'Full features and fixes' : 'Quick, low-cost work', cost >= 5 ? 'Uses many credits' : 'Simpler than the biggest models', true)
+}))
 
 const RANK = { free: 0, go: 1, plus: 2, pro: 3, max: 4 }
 export const tierRank = (t) => RANK[t] ?? 0
@@ -143,6 +271,7 @@ async function providerModels(p) {
 // real id on a provider, or null
 export async function resolve(entry, p) {
   if (!hasKey(p)) return null
+  if (entry.paid && process.env.XKIRO_PAID !== '1') return null
   if (entry.fixed?.[p]) return entry.fixed[p]
   const ids = await providerModels(p)
   const hit = ids.filter((i) => entry.match.test(i))

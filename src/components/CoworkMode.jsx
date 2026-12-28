@@ -51,6 +51,9 @@ const QUICK = [
 // small talk / questions with no file work: answer directly, no plan
 const CASUAL = /^(?!.*\b(create|make|build|add|fix|change|edit|update|write|remove|delete|rename|implement|refactor|generate|design|style|convert|move|replace|install|run)\b)[\s\S]{0,160}$/i
 
+// a bare hello or thanks needs no tools; everything else lets the AI decide
+const HELLO = /^\s*(hi|hello|hey|yo|thanks|thank you|ok|okay|nice|cool|good (morning|afternoon|evening))[\s!.,]*$/i
+
 const greeting = () => {
   const h = new Date().getHours()
   return h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
@@ -451,7 +454,7 @@ export default function CoworkMode({
         patchAssistant(id, { phase: 'thinking' })
         now('Thinking')
         const used = []
-        const toolNotes = CASUAL.test(prompt) ? '' : await gatherTools(
+        const toolNotes = HELLO.test(prompt) ? '' : await gatherTools(
           { task: `Request: ${prompt}\nFiles in the project: ${Object.keys(current).join(', ') || 'none yet'}`, files: current, project: activeId },
           (t) => { if (t.status === 'running') now(t.label); else used.push({ kind: t.status === 'failed' ? 'warn' : 'search', title: t.label, detail: t.detail }) },
         )

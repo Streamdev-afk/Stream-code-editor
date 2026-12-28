@@ -19,6 +19,8 @@ export default function ModelSwitcher({ value, onChange, disabled, compact = fal
   const own = byokActive() ? getByok() : null
   const cat = useCatalog()
   const ALL = [...cat, ...AVAILABLE_MODELS]
+  const [find, setFind] = useState('')
+  const hit = (m) => !find.trim() || `${m.label} ${m.id}`.toLowerCase().includes(find.trim().toLowerCase())
   const lockOf = (m) => m.tier === 'free' ? null : (m.id.startsWith('cat::') || m.tier ? ((PLAN_RANK[m.tier] ?? 0) > plan.rank ? m.tier : null) : plan.modelLock(m.id)) || (m.tier && m.tier !== 'free' ? plan.modelLock(m.id) : null)
 
   const current = ALL.find((m) => m.id === value) || AVAILABLE_MODELS[0]
@@ -47,10 +49,11 @@ export default function ModelSwitcher({ value, onChange, disabled, compact = fal
       {open && (
         <div className="model-menu">
           <div className="model-menu-header">AI Model</div>
-          {GROUPS.map((g) => (ALL.some((m) => groupOf(m) === g.id) && (
+          {ALL.length > 15 && <input className="model-search" autoFocus placeholder="Search models" value={find} onChange={(e) => setFind(e.target.value)} />}
+          {GROUPS.map((g) => (ALL.some((m) => groupOf(m) === g.id && hit(m)) && (
             <div key={g.id} className="model-group">
               <div className="model-group-title">{g.title}<span>{g.sub}</span></div>
-            {ALL.filter((m) => groupOf(m) === g.id).map((m) => (
+            {ALL.filter((m) => groupOf(m) === g.id && hit(m)).map((m) => (
             <div
               key={m.id}
               className={`model-item ${m.id === value ? 'active' : ''}`}

@@ -30,7 +30,7 @@ import {
 } from './subscriptions.js'
 import createGithubRouter from './githubRoutes.js'
 import { webSearch, webBlock } from './websearch.js'
-import { gatherTools } from './tools.js'
+import { gatherTools, capabilityBlock } from './tools.js'
 
 const app = express()
 
@@ -1039,7 +1039,7 @@ const STUDIO_BRIEF = `
 - Shared styles go in one CSS file and shared behaviour in one JS file. Every link and button must do something.
 - When planning, give each page its own step (up to 8 steps) and describe in plain words what that step will look like.
 - When carrying out a step, make "explanation" 3 to 6 short sentences saying exactly what you changed in this step: the parts you added, the design choices and how they behave.`
-const studioBrief = (req) => (req.body?.studio === true ? STUDIO_BRIEF : '')
+const studioBrief = (req) => (req.body?.studio === true ? STUDIO_BRIEF + capabilityBlock({ user: req.user, web: req.body.web }) : '')
 
 app.post('/api/agent/plan', async (req, res) => {
   const { prompt, files, activeFile, history, model, thinking, behavior } = req.body
