@@ -174,20 +174,15 @@ async function browser(path, body) {
     .slice(0, 4).map((x) => ({ label: String(x.label || 'Screenshot').slice(0, 60), src: `data:image/jpeg;base64,${x.image}` }))
   return images.length ? { text, images } : text
 }
-async function terminal(command, ctx) {
-  const url = process.env.EXEC_URL, key = process.env.EXEC_KEY, user = ctx.user.id
-  const dir = `qoders-${crypto.createHash('sha1').update(String(ctx.project || 'project')).digest('hex').slice(0, 10)}`
-  // give the terminal a copy of the project first
-  const list = Object.entries(ctx.files || {}).filter(([p]) => !p.includes('..') && !p.startsWith('/') && !/(^|\/)(node_modules|\.git)\//.test(p)).slice(0, 80)
-  for (const [p, f] of list) await service(url, key, '/fs/write', { user, path: `${dir}/${p}`, content: String(f?.content ?? '') })
-  await service(url, key, '/fs/mkdir', { user, path: dir })
-  let v
-  try {
-    v = await service(url, key, '/exec', { user, session: 'qoders', command: `cd ~/${dir} && ${command}`, shell: 'bash', timeout_s: 120, background: true, wait_s: 1 }, 70000)
-  } catch (e) {
-    if (e.status === 409) return `Not run: this command needs your approval (${(e.reasons || []).join('; ')}).`
-    throw e
-  }
+// what each person's workspace really has, so the model stops asking for programs that are not there
+const PROGRAMS = ['node', 'npm', 'npx', 'yarn', 'pnpm', 'bun', 'deno', 'python', 'python3', 'pip', 'pip3', 'git', 'gh', 'docker', 'java', 'javac', 'gradle', 'flutter', 'dart', 'go', 'cargo', 'rustc', 'gcc', 'g++', 'make', 'cmake', 'php', 'composer', 'ruby', 'dotnet', 'adb', 'curl', 'wget', 'unzip', 'jq', 'sqlite3']
+const workspaces = new Map() // user -> { at, has }
+const NOT_FOUND = /command not found|: not found\s*$/im
+
+// one command in the person's workspace, waited for up to a minute
+async function runJob(user, session, command) {
+  const url = process.env.EXEC_URL, key = process.env.EXEC_KEY
+  let v = await service(url, key, '/exec', { user, session, command, shell: 'bash', timeout_s: 120, background: true, wait_s: 1 }, 70000)
   let out = v.stdout || '', err = v.stderr || ''
   const t0 = Date.now()
   while (v.status === 'running' && Date.now() - t0 < 60000) {
@@ -195,7 +190,43 @@ async function terminal(command, ctx) {
     out += v.stdout || ''; err += v.stderr || ''
   }
   if (v.status === 'running') await service(url, key, '/job/kill', { user, job: v.job }, 10000).catch(() => {})
-  return `${v.status === 'running' ? 'Stopped after 60 seconds.' : `Finished with exit code ${v.exit_code ?? '?'}.`}\n${out.slice(-2500)}\n${err.slice(-1200)}`.trim()
+  return { out, err, status: v.status, code: v.exit_code }
+}
+
+/** The programs installed there, or null when it could not be looked up. Looked up again after half an hour. */
+async function installed(user) {
+  const known = workspaces.get(user)
+  if (known && Date.now() - known.at < 30 * 60000) return known.has
+  try {
+    const r = await runJob(user, 'qoders-look', `for c in ${PROGRAMS.join(' ')}; do command -v "$c" >/dev/null 2>&1 && echo "ION_HAS $c"; done; echo ION_LOOKED`)
+    if (!r.out.includes('ION_LOOKED')) return null
+    const has = [...r.out.matchAll(/^ION_HAS (\S+)/gm)].map((m) => m[1])
+    workspaces.set(user, { at: Date.now(), has })
+    return has
+  } catch { return null }
+}
+
+const onlyThese = (has) => `Installed in this workspace (Linux): ${has.join(', ') || 'no developer tools'}. NOT installed: ${PROGRAMS.filter((p) => !has.includes(p)).join(', ') || 'nothing'}. Use only installed programs. If the job needs a missing one, say so instead of running it.`
+
+async function terminal(command, ctx) {
+  const url = process.env.EXEC_URL, key = process.env.EXEC_KEY, user = ctx.user.id
+  const dir = `qoders-${crypto.createHash('sha1').update(String(ctx.project || 'project')).digest('hex').slice(0, 10)}`
+  const has = await installed(user)
+  const first = command.trim().split(/\s+/)[0]
+  if (has && PROGRAMS.includes(first) && !has.includes(first)) return `Not run: ${first} is not installed. ${onlyThese(has)}`
+  // give the terminal a copy of the project first
+  const list = Object.entries(ctx.files || {}).filter(([p]) => !p.includes('..') && !p.startsWith('/') && !/(^|\/)(node_modules|\.git)\//.test(p)).slice(0, 80)
+  for (const [p, f] of list) await service(url, key, '/fs/write', { user, path: `${dir}/${p}`, content: String(f?.content ?? '') })
+  await service(url, key, '/fs/mkdir', { user, path: dir })
+  let r
+  try {
+    r = await runJob(user, 'qoders', `cd ~/${dir} && ${command}`)
+  } catch (e) {
+    if (e.status === 409) return `Not run: this command needs your approval (${(e.reasons || []).join('; ')}).`
+    throw e
+  }
+  const done = `${r.status === 'running' ? 'Stopped after 60 seconds.' : `Finished with exit code ${r.code ?? '?'}.`}\n${r.out.slice(-2500)}\n${r.err.slice(-1200)}`.trim()
+  return has && (r.code === 127 || (r.code !== 0 && NOT_FOUND.test(r.err))) ? `${done}\n\nA program in that command does not exist here. ${onlyThese(has)}` : done
 }
 
 // ---------- the tools themselves ----------
@@ -356,7 +387,8 @@ Rules: when tool results are given to you, use them (real picture addresses, cur
 /** Lets the model choose and run tools. `complete` makes one model call with tools. */
 export async function gatherTools({ task, ctx, complete, onEvent, maxCalls = 6 }) {
   const list = availableTools(ctx)
-  const tools = list.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
+  const has = ctx.user ? workspaces.get(ctx.user.id)?.has : null // known once the terminal has been used
+  const tools = list.map((t) => ({ type: 'function', function: { name: t.name, description: t.name === 'terminal_run' && has ? `${t.description} ${onlyThese(has)}` : t.description, parameters: t.parameters } }))
   const messages = [{ role: 'system', content: pickPrompt(list) }, { role: 'user', content: task }]
   const notes = []
   let calls = 0
