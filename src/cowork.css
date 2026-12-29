@@ -318,7 +318,7 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 @keyframes cw-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 
 /* steps are small dropdown lines in the conversation, not a box */
-.cw .cw-sl { margin: -10px 0; }
+.cw .cw-sl { margin: -4px 0; }
 .cw .cw-sl-sum { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 2px 0; text-align: left; font-size: 14px; color: var(--mut); }
 .cw .cw-sl-sum:hover { color: var(--ink); }
 .cw-sl-sum em { font-style: normal; opacity: .8; }
@@ -328,3 +328,21 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 .cw-sl.error .cw-sl-sum { color: #e5484d; }
 .cw-sl .cw-log { margin: 6px 0 4px 3px; max-height: 360px; }
 .cw-sl .cw-retry { margin-top: 6px; }
+
+/* screenshots in the chat */
+.cw-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.cw .cw-shot { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); text-align: left; overflow: hidden; }
+.cw-shot img { width: 100%; height: 170px; object-fit: cover; object-position: top; border-radius: 8px; display: block; }
+.cw-shot small { font-size: 12px; color: var(--mut); padding: 0 3px; }
+.cw-shot-none { display: grid; place-items: center; height: 170px; font-size: 12px; color: var(--mut); text-align: center; padding: 8px; }
+.cw-light { position: fixed; inset: 0; z-index: 9000; display: flex; flex-direction: column; background: rgba(0, 0, 0, .92); color: #fff; }
+.cw-light header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; padding-top: max(12px, env(safe-area-inset-top)); font-size: 14px; }
+.cw-light header b { margin-right: auto; }
+.cw-light header span { opacity: .7; }
+.cw-light header button, .cw-light header a { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; border: 0; background: rgba(255, 255, 255, .12); color: #fff; cursor: pointer; }
+.cw-light header .cw-flip svg { transform: scaleX(-1); }
+.cw-light > div { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 0 12px 24px; }
+.cw-light > div img { max-width: 100%; height: auto; border-radius: 10px; }
+.cw-check { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--mut); overflow-wrap: anywhere; }
+.cw-log li.head { color: var(--ink); font-weight: 600; margin-top: 6px; }
+.cw .cw-sl-sum:disabled { cursor: default; }

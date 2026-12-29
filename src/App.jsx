@@ -73,6 +73,7 @@ import {
   generateTitle,
   hasMergedGuestSessions,
   markGuestSessionsMerged,
+  withExtras,
 } from './lib/sessions'
 import {
   isSyncAvailable,
@@ -381,7 +382,7 @@ const [showLogin, setShowLogin] = useState(false)
           console.log('[sync] after merge, remote has', merged.length)
           if (!cancelled && merged.length > 0) {
             setSessionStore((prev) => ({
-              sessions: merged,
+              sessions: merged.map((r) => ({ ...r, messages: withExtras(r.messages, prev.sessions.find((x) => x.id === r.id)?.messages) })),
               activeSessionId: merged.find((r) => r.id === prev.activeSessionId)?.id || merged[0].id,
             }))
           }
@@ -396,7 +397,7 @@ const [showLogin, setShowLogin] = useState(false)
                   return { ...r, messages: local.messages }
                 }
               }
-              return r
+              return local ? { ...r, messages: withExtras(r.messages, local.messages) } : r
             })
             return {
               sessions: merged,

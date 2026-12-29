@@ -25,6 +25,17 @@ function makeId() {
 }
 
 // ---------- Title generation ----------
+// what a reply did (steps, files, screenshots): without it the chat forgets after a reload
+const EXTRAS = ['id', 'phase', 'events', 'steps', 'changed', 'shots', 'check', 'imageCount', 'activity']
+export const extras = (m) => Object.fromEntries(EXTRAS.filter((k) => m?.[k] !== undefined).map((k) => [k, m[k]]))
+
+/** The cloud copy keeps only the words, so put this device's extras back on it. */
+export function withExtras(remote, local) {
+  if (!Array.isArray(local) || !local.length) return remote
+  const mine = new Map(local.map((m) => [`${m.role}:${m.time}`, m]))
+  return remote.map((m) => ({ ...m, ...extras(mine.get(`${m.role}:${Number(m.time)}`)) }))
+}
+
 export function generateTitle(text) {
   if (!text) return 'New session'
   const cleaned = text.trim().replace(/\s+/g, ' ')
@@ -166,6 +177,7 @@ function migrateSession(s) {
       text: m.text,
       time: m.time || now,
       ...(m._status ? { _status: true } : {}),
+      ...extras(m),
     }))
 
   return {

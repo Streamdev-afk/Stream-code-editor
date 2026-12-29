@@ -31,6 +31,7 @@ import {
 import createGithubRouter from './githubRoutes.js'
 import { webSearch, webBlock } from './websearch.js'
 import { gatherTools, capabilityBlock } from './tools.js'
+import { checkProject } from './verify.js'
 
 const app = express()
 
@@ -103,7 +104,8 @@ app.use(cors({
 
 app.use((req, res, next) => {
   if (req.path === '/api/paystack/webhook') return next()
-  return express.json({ limit: '5mb' })(req, res, next)
+  // the preview check gets the whole project, pictures included
+  return express.json({ limit: req.path === '/api/agent/verify' ? '14mb' : '5mb' })(req, res, next)
 })
 
 app.use(attachUser)
@@ -1071,6 +1073,7 @@ Respond with ONLY a JSON object:
   "title": "Short title",
   "summary": "1-2 sentence overview",
   "estimatedFiles": 5,
+  "message": "(optional) one or two sentences to the person before you start, only if there is something worth saying",
   "contract": "(team mode only) shared ids, classes, file and function names",
   "steps": [
     { "id": 1, "title": "Create index.html", "description": "One sentence", "files": ["index.html"], "lane": 1 }
@@ -1200,7 +1203,7 @@ Execute ONLY this step. Produce the files listed.${teamNote}
 Respond with ONLY a JSON object:
 
 {
-  "explanation": "one-line summary",
+  "explanation": "one-line summary",${req.body.studio === true ? '\n  "update": "(optional) one or two sentences to the person, only when something is worth telling them now, such as a decision you made or a problem you hit. Usually leave it out.",' : ''}
   "operations": [
     { "type": "create_file", "path": "index.html" },
     { "type": "write_file",  "path": "styles.css" },
@@ -1294,6 +1297,29 @@ app.post('/api/agent/tools', async (req, res) => {
   }
   res.write('data: [DONE]\n\n')
   res.end()
+})
+
+// Preview the project in a real browser and report what is broken, with screenshots
+const REVIEW = `You look at screenshots of a website that was just built. List only real, visible breakage a person would complain about: things overlapping or cut off, unreadable text, empty or broken areas, pictures missing, a page with no styling. Taste and ideas do not count. If nothing is broken reply exactly OK. Otherwise reply with at most 5 lines, each starting "- " and saying where it is and what is wrong.`
+async function reviewShots(shots, task) {
+  const images = shots.map((s) => s.src).filter((u) => u.length < 3_500_000)
+  if (!images.length) return ''
+  const r = await callGroqWithRetry({ model: VISION_MODEL, temperature: 0.1, max_tokens: 500, reasoning_format: 'hidden', messages: [{ role: 'system', content: REVIEW }, { role: 'user', content: withImages(`The person asked for: ${String(task || '').slice(0, 600)}\nThe pictures: ${shots.map((s) => s.label).join(', ')}.`, images) }] }, 2)
+  return r.choices?.[0]?.message?.content || ''
+}
+app.post('/api/agent/verify', async (req, res) => {
+  const { files, task } = req.body
+  if (!files || typeof files !== 'object') return res.status(400).json({ error: 'files required' })
+  const limit = await checkLimit(req, 1)
+  if (!limit.allowed) return res.status(429).json({ error: limit.message, tier: limit.tier })
+  try {
+    const result = await checkProject({ files, task, signedIn: !!req.user, review: reviewShots })
+    if (result.available) recordUsage(req, 1)
+    res.json(result)
+  } catch (err) {
+    console.error('Verify error:', err)
+    res.status(500).json({ error: friendlyError(err) })
+  }
 })
 
 app.post('/api/agent/summarize', async (req, res) => {

@@ -4,11 +4,13 @@ import Icon from './Icon'
 import RichText from './RichText'
 import ModelSwitcher from './ModelSwitcher'
 import ThinkingSwitcher from './ThinkingSwitcher'
-import ActivityLog from './ActivityLog'
+import Steps, { segments } from './Steps'
+import Shots from './Shots'
+import { saveShots } from '../lib/shots'
 import AskModal, { normalizeAsk } from './AskModal'
 import { useAuth } from '../lib/auth'
 import { landmarks, streamingFiles, describeCommand, changeSize, lineCount } from '../lib/worklog'
-import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools } from '../lib/ai'
+import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools, checkProject } from '../lib/ai'
 import { resolveOp, remapOps } from '../lib/ops'
 import { getLanguageFromPath } from '../lib/fs'
 import { THEMES } from '../lib/settings'
@@ -54,6 +56,36 @@ const CASUAL = /^(?!.*\b(create|make|build|add|fix|change|edit|update|write|remo
 // a bare hello or thanks needs no tools; everything else lets the AI decide
 const HELLO = /^\s*(hi|hello|hey|yo|thanks|thank you|ok|okay|nice|cool|good (morning|afternoon|evening))[\s!.,]*$/i
 
+// files that change how a page looks or runs, so the result should be previewed
+const VISUAL = /\.(html?|css|jsx?|tsx?|mjs|vue|svelte|svg)$/i
+const hasPage = (files) => Object.keys(files || {}).some((p) => /\.html?$/i.test(p))
+const SHOT_ASK = /\b(screen ?shots?|preview it|show me (the |my )?(site|website|page|app|design)|how (does )?(it|the (site|website|page|app)) looks?)\b/i
+// asking only to see it (and not a page on the web): preview, fix what is broken, send the pictures
+const shotOnly = (p) => SHOT_ASK.test(p) && !/\b(create|build|add|change|edit|update|remove|delete|rename|implement|redesign|write)\b/i.test(p) && !/https?:|www\.|\w\.(com|org|net|io|ng|app|dev)\b/i.test(p)
+
+/** What really happened in a reply, written by the app (never by the model). */
+export function checkText(c) {
+  const bits = []
+  if (c.shots) bits.push(`Previewed in a real browser and posted ${c.shots} screenshot${c.shots === 1 ? '' : 's'}`)
+  else bits.push(`No screenshot was taken${c.reason ? `: ${c.reason}` : ''}`)
+  if (c.fixed) bits.push(`fixed ${c.fixed} problem${c.fixed === 1 ? '' : 's'} it found`)
+  if (c.left?.length) bits.push(`still there: ${c.left.slice(0, 3).join(' | ')}${c.left.length > 3 ? ` and ${c.left.length - 3} more` : ''}`)
+  else if (c.shots) bits.push(c.looked ? 'no serious problem seen' : 'no errors found by the automatic check (the AI did not view the pictures)')
+  return `${bits.join(' · ')}.`
+}
+
+// told to the model with the history, so it cannot contradict what was done
+const record = (m) => {
+  const parts = [
+    m.changed?.length ? `files changed: ${m.changed.map((c) => c.path).join(', ')}` : 'no files changed',
+    `screenshots posted in the chat: ${m.shots?.length ? `${m.shots.length} (${m.shots.map((s) => s.label).join(', ')})` : 'none'}`,
+    m.check ? checkText(m.check) : '',
+  ].filter(Boolean)
+  return `[App record: ${parts.join('; ')}]`
+}
+const withRecord = (list) => list.map((m) => (m.role === 'assistant' ? { ...m, text: `${m.text || ''}\n${record(m)}` } : m))
+const noRecord = (t) => String(t || '').replace(/\[App record[^\n]*\]/g, '').trim()
+
 const greeting = () => {
   const h = new Date().getHours()
   return h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
@@ -86,52 +118,6 @@ const actItems = (ops, before, after) => ops.map((o) => {
 })
 
 const opLabel = (t) => (t === 'delete_file' ? 'Deleted' : t === 'edit_file' ? 'Edited' : t === 'rename_file' ? 'Renamed' : t === 'create_file' ? 'Created' : 'Wrote')
-
-function Dots() {
-  return <span className="cw-dots" aria-hidden="true"><i /><i /><i /></span>
-}
-
-const count = (n, one, many) => (n ? (n === 1 ? one : many.replace('{n}', n)) : '')
-const didWhat = (log) => {
-  const n = (w) => log.filter((l) => l.what === w).length
-  const parts = [
-    count(n('created'), 'created a file', 'created {n} files'),
-    count(n('edited'), 'edited a file', 'edited {n} files'),
-    count(n('removed'), 'removed a file', 'removed {n} files'),
-    count(n('command'), 'ran a command', 'ran {n} commands'),
-    count(n('tool'), 'used a tool', 'used {n} tools'),
-  ].filter(Boolean)
-  return parts.join(', ')
-}
-
-/** One step as a small dropdown: what it is and what was done; opens to every action. */
-function StepLine({ step, at, total, onRetry }) {
-  const [picked, setPicked] = useState(null)
-  const log = step.log || []
-  const open = picked ?? step.status === 'error'
-  const did = didWhat(log)
-  return (
-    <div className={`cw-sl ${step.status}`}>
-      <button className="cw-sl-sum" aria-expanded={open} onClick={() => setPicked(!open)}>
-        {step.status === 'running' && <Dots />}
-        {step.status === 'error' && <Icon name="warn" size={13} />}
-        <span>{step.status === 'running' ? `Step ${at} of ${total}: ${step.title}` : step.title}{did && <em> · {did}</em>}</span>
-        <Icon name="chevronRight" size={14} className={`cw-sl-chev ${open ? 'on' : ''}`} />
-      </button>
-      {open && (
-        <ol className="cw-log">
-          {log.map((l, i) => (
-            <li key={i} className={l.kind || ''}>
-              <span>{l.text}</span>
-              {l.detail && <small>{l.detail}</small>}
-            </li>
-          ))}
-        </ol>
-      )}
-      {step.status === 'error' && onRetry && <button className="cw-retry" onClick={onRetry}>Try again</button>}
-    </div>
-  )
-}
 
 function Menu({ open, onClose, className = '', children }) {
   const ref = useRef(null)
@@ -338,6 +324,50 @@ export default function CoworkMode({
     return paths
   }
 
+  const addShots = async (id, images) => {
+    const saved = await saveShots(images)
+    patchAssistant(id, (x) => ({ shots: [...(x.shots || []), ...saved] }))
+    return saved.length
+  }
+
+  // preview the project, fix what is broken, preview again; only the finished result is photographed for the chat
+  const checkAndShow = async (id, job) => {
+    const { prompt, current, changed } = job
+    const now = nowLine(id)
+    const note = (kind, title, detail) => addEvent(id, { type: 'act', items: [{ kind, title, detail }] })
+    let result = null, looks = 0, left = []
+    const tried = new Set() // problems a fix was made for
+    for (let round = 0; !ABORT.stop; round++) {
+      now(round ? 'Previewing again after the fix' : 'Previewing it in a real browser')
+      try { result = await checkProject({ files: current, task: prompt }) } catch (e) { result = { available: false, reason: String(e?.message || e).slice(0, 160), serious: [], seen: [], shots: [] } }
+      // what the eye finds gets one round of fixing; errors and broken layout get up to three
+      const seen = looks < 1 ? result.seen || [] : []
+      left = [...(result.serious || []), ...(result.seen || [])]
+      const problems = [...(result.serious || []), ...seen]
+      if (result.available) note(problems.length ? 'warn' : 'preview', problems.length ? `The preview showed ${problems.length} problem${problems.length === 1 ? '' : 's'}` : 'Previewed it: nothing serious is broken', problems.join('\n') || undefined)
+      if (!problems.length || round >= 3) break
+      if (seen.length) looks++
+      now('Fixing what the preview showed')
+      let ops = []
+      try {
+        const res = await streamAgent({
+          prompt: `You built this for the request: "${prompt.slice(0, 600)}". A real browser preview of it found these problems:\n${problems.map((p) => `- ${p}`).join('\n')}\nFix all of them now with the smallest correct changes. Do not ask anything and do not change anything else.`,
+          files: current, activeFile: null, history: [], model: settings.model, thinking: settings.thinking || 'medium', behavior: settings.behavior || 'friendly', images: [], studio: true,
+        }, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => now(describeCommand(cmd)))
+        ops = clean(current, res.operations)
+        if (ops.length) await commit(id, 'Chats: fixed what the preview showed', ops, current, changed)
+      } catch (e) { note('warn', 'The fix did not go through', String(e?.message || e).slice(0, 200)); break }
+      if (!ops.length) break
+      problems.forEach((p) => tried.add(p))
+    }
+    if (!result) return
+    now('Sending the screenshots')
+    const shots = result.shots?.length ? await addShots(id, result.shots) : 0
+    const check = { shots, fixed: [...tried].filter((p) => !left.includes(p)).length, left, looked: !!result.looked, reason: result.reason || '' }
+    patchAssistant(id, { check })
+    return check
+  }
+
   const runSteps = async (id, job, steps) => {
     const { plan, prompt, current, changed } = job
     let failed = 0
@@ -345,7 +375,6 @@ export default function CoworkMode({
       if (ABORT.stop) break
       const now = nowLine(id)
       patchStep(id, s.id, { status: 'running' })
-      if (s.description) addEvent(id, { type: 'say', text: s.description })
       addEvent(id, { type: 'step', stepId: s.id })
       now('Thinking about this step')
       const log = logger(id, s.id)
@@ -360,6 +389,7 @@ export default function CoworkMode({
         (t) => {
           if (t.status === 'running') now(t.label)
           else log(t.label, { detail: t.detail, what: 'tool', kind: t.status === 'failed' ? 'bad' : 'file', key: `tool:${t.id}` })
+          if (t.images) addShots(id, t.images)
         },
       )
       now('Thinking about this step')
@@ -388,6 +418,9 @@ export default function CoworkMode({
         log(`Step finished in ${Math.max(1, Math.round((Date.now() - began) / 1000))} seconds`, { kind: 'ok' })
         s._done = true
         patchStep(id, s.id, { status: 'done' })
+        // the AI only speaks up mid-job when it has something to say
+        const update = noRecord(result.update)
+        if (update) addEvent(id, { type: 'say', text: update.slice(0, 600) })
       } catch (err) {
         failed++
         const why = String(err?.message || err).slice(0, 160)
@@ -401,6 +434,7 @@ export default function CoworkMode({
 
   const finish = async (id, job, failedCount) => {
     const { prompt, current, changed } = job
+    if (!ABORT.stop && !failedCount && hasPage(current) && [...changed.keys()].some((p) => VISUAL.test(p))) await checkAndShow(id, job)
     const list = [...changed.entries()].map(([path, type]) => ({ path, type }))
     let why = ''
     if (list.length) {
@@ -418,7 +452,7 @@ export default function CoworkMode({
       } catch { /* the list of files is still true */ }
     }
     if (!why) why = failedCount ? 'Part of this is done, but a step did not finish. You can try the failed steps again.' : ABORT.stop ? 'Stopped. What was finished is saved.' : list.length ? 'All done. What should I work on next?' : 'No file changes were needed.'
-    patchAssistant(id, { phase: failedCount ? 'partial' : 'done', now: '', text: why, changed: list.map((c) => ({ path: c.path, label: opLabel(c.type) })) })
+    patchAssistant(id, { phase: failedCount ? 'partial' : 'done', now: '', text: noRecord(why), changed: list.map((c) => ({ path: c.path, label: opLabel(c.type) })) })
   }
 
   const work = async (id, prompt, imgs, history) => {
@@ -429,6 +463,17 @@ export default function CoworkMode({
     try {
       const common = { prompt, files: current, activeFile: null, history, model: settings.model, thinking: settings.thinking || 'medium', behavior: settings.behavior || 'friendly', images: imgs, studio: true }
       let plan = null
+      if (shotOnly(prompt)) {
+        patchAssistant(id, { phase: 'working' })
+        const job = { prompt, current, changed }
+        const c = await checkAndShow(id, job)
+        const files = [...changed.entries()].map(([path, type]) => ({ path, label: opLabel(type) }))
+        const text = !c ? 'Stopped before I could preview it.'
+          : c.shots ? (c.fixed ? `Here are the screenshots. I fixed what was broken first${c.left.length ? ', but some things are still there (listed below)' : ''}.` : c.left.length ? 'Here are the screenshots. Some things are still wrong (listed below).' : 'Here are the screenshots.')
+          : `I could not send screenshots: ${c.reason || 'the preview did not return any'}.`
+        patchAssistant(id, { phase: 'done', now: '', text, changed: files })
+        return
+      }
       if (!CASUAL.test(prompt)) {
         patchAssistant(id, { phase: 'planning' })
         now('Planning the steps')
@@ -446,8 +491,8 @@ export default function CoworkMode({
         const job = { plan, prompt, current, changed }
         PLANS[id] = job
         patchAssistant(id, { phase: 'working', title: plan.title || '', steps: steps.map((s) => ({ id: s.id, title: s.title, status: 'pending', log: [] })) })
+        if (noRecord(plan.message)) addEvent(id, { type: 'say', text: noRecord(plan.message).slice(0, 600) })
         addEvent(id, { type: 'act', items: [{ kind: 'plan', title: `Planned ${steps.length} step${steps.length === 1 ? '' : 's'}`, detail: steps.map((s, i) => [`${i + 1}. ${s.title}`, s.description && `   ${s.description}`, s.files?.length && `   Files: ${s.files.join(', ')}`].filter(Boolean).join('\n')).join('\n\n') }] })
-        if (plan.summary) addEvent(id, { type: 'say', text: plan.summary })
         await finish(id, job, await runSteps(id, job, steps))
       } else {
         // a question, or the planner had nothing: ask the agent directly
@@ -456,7 +501,7 @@ export default function CoworkMode({
         const used = []
         const toolNotes = HELLO.test(prompt) ? '' : await gatherTools(
           { task: `Request: ${prompt}\nFiles in the project: ${Object.keys(current).join(', ') || 'none yet'}`, files: current, project: activeId },
-          (t) => { if (t.status === 'running') now(t.label); else used.push({ kind: t.status === 'failed' ? 'warn' : 'search', title: t.label, detail: t.detail }) },
+          (t) => { if (t.status === 'running') now(t.label); else used.push({ kind: t.status === 'failed' ? 'warn' : 'search', title: t.label, detail: t.detail }); if (t.images) addShots(id, t.images) },
         )
         if (used.length) addEvent(id, { type: 'act', items: used })
         const res = await streamAgent({ ...common, toolNotes }, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => { now(describeCommand(cmd)); addEvent(id, { type: 'act', items: [{ kind: 'terminal', title: describeCommand(cmd), detail: cmd }] }) })
@@ -467,8 +512,9 @@ export default function CoworkMode({
           setAsk({ ...q, id, prompt, imgs })
         } else {
           if (ops.length) await commit(id, 'Chats: direct edit', ops, current, changed)
+          if (!ABORT.stop && hasPage(current) && [...changed.keys()].some((p) => VISUAL.test(p))) await checkAndShow(id, { prompt, current, changed })
           patchAssistant(id, {
-            phase: 'done', now: '', text: res.explanation || 'Done.',
+            phase: 'done', now: '', text: noRecord(res.explanation) || 'Done.',
             changed: [...changed.entries()].map(([path, type]) => ({ path, label: opLabel(type) })),
           })
         }
@@ -486,7 +532,7 @@ export default function CoworkMode({
     const imgs = images
     setInput(''); setImages([]); setAsk(null)
     const id = 'a' + Date.now()
-    const history = thread
+    const history = withRecord(thread)
     setMessages((m) => [
       ...m.filter((x) => !x._status),
       { role: 'user', text: shownAs || prompt, time: Date.now(), ...(imgs.length ? { imageCount: imgs.length } : {}) },
@@ -502,7 +548,7 @@ export default function CoworkMode({
     if (!a || !text || running) return
     const prompt = `${a.prompt}\n\n(My answer to your question "${a.question}": ${text})`
     const id = 'a' + Date.now()
-    const history = thread
+    const history = withRecord(thread)
     setMessages((m) => [...m, { role: 'user', text, time: Date.now() }, { role: 'assistant', id, text: '', phase: 'thinking', now: 'Thinking', steps: [], events: [], changed: [], time: Date.now() }])
     work(id, prompt, a.imgs, history)
   }
@@ -759,32 +805,17 @@ export default function CoworkMode({
                   return (
                     <div key={m.id || i} className="cw-msg ai">
                       {(() => {
-                        const steps = m.steps || []
-                        const events = m.events || []
-                        const line = (stepId, key) => {
-                          const n = steps.findIndex((x) => x.id === stepId)
-                          return n < 0 ? null : <StepLine key={key} step={steps[n]} at={n + 1} total={steps.length} onRetry={!running && PLANS[m.id] ? () => retry(m.id) : null} />
-                        }
-                        const placed = new Set(events.filter((e) => e.type === 'step').map((e) => e.stepId))
-                        const shown = new Set()
-                        return (
-                          <>
-                            {events.map((ev, k) => {
-                              if (ev.type === 'say') return <p key={k} className="cw-say">{ev.text}</p>
-                              if (ev.type !== 'step') return <ActivityLog key={k} items={ev.items} />
-                              // a retried step keeps its first place
-                              if (shown.has(ev.stepId)) return null
-                              shown.add(ev.stepId)
-                              return line(ev.stepId, k)
-                            })}
-                            {/* chats saved before steps had their own place */}
-                            {m.phase !== 'working' && steps.filter((x) => !placed.has(x.id)).map((x) => line(x.id, `old-${x.id}`))}
-                          </>
-                        )
+                        const parts = segments(m.events || [], m.steps || [])
+                        if (live && parts[parts.length - 1]?.type !== 'group') parts.push({ type: 'group', rows: [] })
+                        const lastGroup = parts.map((p) => p.type).lastIndexOf('group')
+                        return parts.map((p, k) => (p.type === 'say'
+                          ? <p key={k} className="cw-say">{p.text}</p>
+                          : <Steps key={k} rows={p.rows} error={p.error} live={live && k === parts.length - 1} now={m.now} onRetry={k === lastGroup && !running && PLANS[m.id] ? () => retry(m.id) : null} />))
                       })()}
-                      {live && <div className="cw-now"><Dots /><span>{m.now || 'Working'}</span></div>}
                       {cut && <div className="cw-answer">This job was interrupted. Send “continue” to carry on.</div>}
                       {!live && m.text && <div className={`cw-answer ${m.phase === 'error' ? 'err' : ''}`}><RichText text={m.text} /></div>}
+                      {m.shots?.length > 0 && <Shots shots={m.shots} light={light} />}
+                      {!live && m.check && <p className="cw-check">{checkText(m.check)}</p>}
                       {m.changed?.length > 0 && (
                         <div className="cw-changed">
                           {m.changed.map((c) => (

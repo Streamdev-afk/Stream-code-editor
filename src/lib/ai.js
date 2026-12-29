@@ -343,6 +343,20 @@ export async function gatherTools({ task, files, project }, onTool) {
   } catch { return '' }
 }
 
+// Previews the project in a real browser: what is broken, and screenshots
+export async function checkProject({ files, task }) {
+  const send = {}
+  for (const [p, f] of Object.entries(files || {})) if (!IGNORED.test(p)) send[p] = { content: f?.content || '' }
+  const res = await apiFetch(`${API_BASE}/api/agent/verify`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ files: send, task }),
+    signal: AbortSignal.timeout(280000),
+  })
+  const j = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(j.error || (res.status === 404 ? 'the server needs to be redeployed' : `HTTP ${res.status}`))
+  return j
+}
+
 // Helpers the chat panel uses to read the project the same way
 export const shouldExplore = (files) => projectChars(files) > SMALL_PROJECT_CHARS
 export { buildIndex, runForAI, trimObservations, MAX_SHELL_ROUNDS, postStream }
