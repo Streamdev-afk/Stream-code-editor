@@ -23,6 +23,7 @@ function TierBadge({ tier, label }) {
 }
 
 function WindowBar({ label, windowData, windowLabel }) {
+  if (!windowData) return null
   const percent = windowData.percent
   const isWarning = percent >= 70
   const isDanger = percent >= 90
@@ -106,7 +107,7 @@ export default function UsageDropdown({ onUpgrade, onManage }) {
     fetchUsage()
   }, [open])
 
-  if (!usage) {
+  if (!usage?.short || !usage?.long) {
     return (
       <div className="usage-dropdown" ref={wrapRef}>
         <button className="usage-btn loading" disabled>
@@ -172,20 +173,6 @@ export default function UsageDropdown({ onUpgrade, onManage }) {
               <div className="usage-cta-hint">
                 Buy a plan in the ION app (Plans) with this same login. Your editor plan follows it.
               </div>
-            </div>
-          )}
-
-          {usage.tier !== 'anonymous' && usage.tier !== 'free' && (
-            <div className="usage-menu-cta pro">
-              <div className="usage-cta-text">
-                💎 You're on <strong>{usage.tierLabel}</strong>
-              </div>
-              <button
-                className="usage-manage-btn"
-                onClick={() => onManage?.()}
-              >
-                Manage subscription
-              </button>
             </div>
           )}
 

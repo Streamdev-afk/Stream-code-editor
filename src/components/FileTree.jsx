@@ -191,13 +191,6 @@ export default function FileTree({
             title="New Folder"
             onClick={() => onNewFolder?.('')}
           ><Icon name="folderPlus" size={17} /></button>
-          <button
-            className="panel-header-btn"
-            title="Reset files"
-            onClick={() => {
-              if (confirm('Reset all files to defaults? This wipes your edits.')) onReset?.()
-            }}
-          ><Icon name="refresh" size={16} /></button>
         </div>
       </div>
 

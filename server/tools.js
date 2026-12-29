@@ -349,7 +349,7 @@ export function capabilityBlock(ctx) {
 ## WHAT YOU CAN DO
 You work inside an app that runs tools for you before each step, automatically. The person never has to name one. Available now:
 ${list.map((t) => `- ${t.name}: ${t.description}`).join('\n')}
-- You also create, edit, rename and delete project files yourself, and you can ask the person a question.
+${ctx.talkOnly ? '- This is Chat mode: you only talk. Files are changed in Agent mode, never by you here.' : '- You also create, edit, rename and delete project files yourself, and you can ask the person a question.'}
 Rules: when tool results are given to you, use them (real picture addresses, current versions, real facts). Never say you cannot search the web, find pictures or check something that a tool above covers. Never claim a tool ran or show results unless they are given to you. Never write tool names as code in your answer.`
 }
 

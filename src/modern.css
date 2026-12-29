@@ -727,7 +727,8 @@ body::before {
 .sidebar-tab, .panel-header-btn, .tree-hover-btn, .modal-close, .chat-send, .chat-attach-x, .composer-icon, .tab-close, .tab-close-btn {
   display: inline-flex; align-items: center; justify-content: center;
 }
-.panel-header-btn { width: 30px; height: 30px; border-radius: 8px; }
+.panel-header-btn { width: 30px; height: 30px; border-radius: 8px; background: transparent; border: 0; color: inherit; }
+.panel-header-btn:hover { background: rgba(127,127,127,.18); }
 .tree-hover-btn { width: 24px; height: 24px; border-radius: 6px; }
 .modal-close { width: 32px; height: 32px; border-radius: 9px; }
 .chat-send { width: 38px; height: 38px; border-radius: 12px; }

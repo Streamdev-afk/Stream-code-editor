@@ -12,7 +12,9 @@ import DiffModal from './components/DiffModal'
 import AgentModal from './components/AgentModal'
 import Preview from './components/Preview'
 import LanguageSelect from './components/LanguageSelect'
-import { streamEdit, streamAgent } from './lib/ai'
+import { streamEdit, streamAgent, gatherTools } from './lib/ai'
+import { previewAndFix, checkText, hasPage, VISUAL } from './lib/finish'
+import { saveShots } from './lib/shots'
 import { resolveOp } from './lib/ops'
 import { stopAI } from './lib/supabase'
 import { usePlan } from './lib/plan'
@@ -97,29 +99,6 @@ function AppInner() {
   // ---- Sessions store (the source of truth) ----
   const [sessionStore, setSessionStore] = useState(() => loadSessions())
 
-    // ---- Payment success detection ----
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('payment') === 'success') {
-      // Clean the URL
-      window.history.replaceState({}, '', window.location.pathname)
-
-      // Wait for auth to be ready, then refresh tier
-      setTimeout(() => {
-        // Trigger a usage refetch by adding a cache buster
-        window.dispatchEvent(new CustomEvent('stream-refresh-usage'))
-      }, 2500)
-
-      // Show a nice toast
-      setTimeout(() => {
-        setToast({
-          msg: '💎 Payment received — your Pro tier will activate shortly.',
-          kind: 'ok',
-        })
-        setTimeout(() => setToast(null), 5000)
-      }, 1000)
-    }
-  }, [])
 
   // Cloud sync state
   const [syncing, setSyncing] = useState(false)
@@ -940,6 +919,73 @@ const [showLogin, setShowLogin] = useState(false)
   }))
 }
 
+  // Preview in a real browser, fix what is broken, then post the pictures. Stays with the chat it started in.
+  const previewing = useRef(false)
+  const previewStop = useRef(false)
+  useEffect(() => {
+    const h = () => { previewStop.current = true }
+    window.addEventListener('qoders-stop-all', h)
+    return () => window.removeEventListener('qoders-stop-all', h)
+  }, [])
+  const activeIdRef = useRef(sessionStore.activeSessionId)
+  activeIdRef.current = sessionStore.activeSessionId
+  const showPreview = async (task, startFiles) => {
+    if (previewing.current) return false
+    previewing.current = true
+    previewStop.current = false
+    const sid = activeIdRef.current
+    const id = 'v' + Date.now()
+    const patch = (fn) => setSessionStore((s) => {
+      const target = s.sessions.find((x) => x.id === sid)
+      return target ? updateSession(s, sid, fn(target)) : s
+    })
+    const status = (text) => patch((x) => ({ messages: [...(x.messages || []).filter((m) => m.id !== id), { role: 'assistant', id, text, time: Date.now(), _status: true }] }))
+    const current = { ...startFiles }
+    const activity = []
+    try {
+      const done = await previewAndFix({
+        prompt: task, files: current, settings, now: status, stopped: () => previewStop.current,
+        note: (kind, title, detail) => activity.push({ kind, title, detail }),
+        apply: async (list) => {
+          if (activeIdRef.current !== sid) return 0 // never write into another chat's project
+          const next = { ...filesLiveRef.current }
+          const before = {}
+          let applied = 0
+          for (const op of Array.isArray(list) ? list : []) {
+            if (!op || typeof op.path !== 'string' || resolveOp(next, op).errors.length) continue
+            before[op.path] = before[op.path] ?? next[op.path]?.content ?? null
+            if (op.type === 'delete_file') delete next[op.path]
+            else if (op.type === 'rename_file') { if (op.newPath && next[op.path]) { next[op.newPath] = next[op.path]; delete next[op.path] } }
+            else next[op.path] = { content: op.type === 'edit_file' ? resolveOp(next, op).after : op.content ?? '', language: getLanguageFromPath(op.path) }
+            applied++
+          }
+          if (!applied) return 0
+          pushHistory('Fixed what the preview showed', before, 'ai')
+          Object.keys(current).forEach((k) => delete current[k])
+          Object.assign(current, next)
+          filesLiveRef.current = next
+          setFiles(next)
+          return applied
+        },
+      })
+      const shots = done?.images.length ? await saveShots(done.images) : []
+      const text = done ? checkText(done.check) : 'Stopped before the preview finished.'
+      patch((x) => ({ messages: [...(x.messages || []).filter((m) => m.id !== id), { role: 'assistant', id, text, time: Date.now(), ...(shots.length ? { shots } : {}), ...(done ? { check: done.check } : {}), ...(activity.length ? { activity } : {}) }] }))
+      return shots.length > 0
+    } catch (err) {
+      patch((x) => ({ messages: [...(x.messages || []).filter((m) => m.id !== id), { role: 'assistant', id, text: `No screenshot was taken: ${err.message}`, time: Date.now() }] }))
+      return false
+    } finally {
+      previewing.current = false
+    }
+  }
+  // After the AI changed files: web pages get the real preview; dev servers and other projects keep the old console test
+  const checkAfter = async (ops, finalFiles, task) => {
+    const page = user && !window.__qodersLocalUrl && hasPage(finalFiles) && ops.some((o) => VISUAL.test(o.newPath || o.path))
+    if (page && await showPreview(task, finalFiles)) return
+    if (testAfterApply) await runTestLoop(ops, task)
+  }
+
   // saving every file to the browser on every key press froze typing: wait until you pause
   useEffect(() => {
     const t = setTimeout(() => saveFiles(files), 700)
@@ -1458,16 +1504,10 @@ const saveActive = () => {
   showToast(`Applied ${chosenOps.length} change(s)`, 'ok')
   reportChanges(chosenOps, nextFiles, originalPrompt).catch(() => {})
 
-  // If test-after-apply is enabled, run the test loop
-  if (testAfterApply) {
-    // Wait a tick so files state updates
-    setTimeout(() => {
-      runTestLoop(chosenOps, originalPrompt).catch((err) => {
-        console.error('Test loop error:', err)
-        setTestProgress({ done: true, status: 'warn', summary: err.message })
-      })
-    }, 150)
-  }
+  // check the result (waits a tick so the files are in place)
+  setTimeout(() => {
+    checkAfter(chosenOps, nextFiles, originalPrompt).catch((err) => setTestProgress({ done: true, status: 'warn', summary: err.message }))
+  }, 150)
 }
 
   const revertLast = () => {
@@ -1996,6 +2036,7 @@ case 'importZip': setShowImport(true); break
     }
     ai={
       <AIChat
+        onScreenshot={(task) => showPreview(task, filesLiveRef.current)}
         onFixFailed={fixFailed}
         pendingRequest={pendingAi}
         onRequestHandled={() => setPendingAi(null)}
@@ -2210,6 +2251,7 @@ case 'importZip': setShowImport(true); break
     {(showAI || chatMode) && <Resizer target=".main > .aichat" edge="auto" min={280} max={900} storeKey="ai" />}
     {(showAI || chatMode) && (
       <AIChat
+        onScreenshot={(task) => showPreview(task, filesLiveRef.current)}
         onFixFailed={fixFailed}
         pendingRequest={pendingAi}
         onRequestHandled={() => setPendingAi(null)}
@@ -2326,8 +2368,14 @@ case 'importZip': setShowImport(true); break
 
               let result
               try {
+                const toolNotes = await gatherTools(
+                  { task: `${pendingPlanning.originalPrompt}\nThis step: ${step.title}. ${step.description || ''}`, files: currentFiles, project: activeSession.id },
+                  (t) => { if (t.status === 'running') setPlanningStepLogs((s) => ({ ...s, [step.id]: t.label })) },
+                )
                 result = await executeStep(
                   {
+                    studio: true,
+                    toolNotes,
                     step,
                     plan: pendingPlanning.plan,
                     allSteps: steps,
@@ -2467,13 +2515,14 @@ case 'importZip': setShowImport(true); break
             setFiles({ ...currentFiles })
           }
           reportChanges(allAppliedOps, currentFiles, pendingPlanning?.originalPrompt, failures).catch(() => {})
-          if (testAfterApply && allAppliedOps.length && !failures.length) {
+          if (allAppliedOps.length && !failures.length) {
             const p0 = pendingPlanning?.originalPrompt
-            setTimeout(() => runTestLoop(allAppliedOps, p0).catch((err) => setTestProgress({ done: true, status: 'warn', summary: err.message })), 1500)
+            const made = { ...currentFiles }
+            setTimeout(() => checkAfter(allAppliedOps, made, p0).catch((err) => setTestProgress({ done: true, status: 'warn', summary: err.message })), 1500)
           }
 
           // Auto-close the modal after a short delay so user sees the final state
-          const allDone = steps.every((s) => planningStepStatuses[s.id] !== 'error')
+          const allDone = !failed && !failures.length
           setTimeout(() => {
             if (allDone) {
               showToast('Plan complete ✅', 'ok')

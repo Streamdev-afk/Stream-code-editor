@@ -331,7 +331,7 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 
 /* screenshots in the chat */
 .cw-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.cw .cw-shot { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); text-align: left; overflow: hidden; }
+.cw .cw-shot, .aichat .cw-shot { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); text-align: left; overflow: hidden; }
 .cw-shot img { width: 100%; height: 170px; object-fit: cover; object-position: top; border-radius: 8px; display: block; }
 .cw-shot small { font-size: 12px; color: var(--mut); padding: 0 3px; }
 .cw-shot-none { display: grid; place-items: center; height: 170px; font-size: 12px; color: var(--mut); text-align: center; padding: 8px; }
@@ -346,3 +346,8 @@ html[data-liquid='false'] .cw *, html[data-liquid='false'] .cw *::before, html[d
 .cw-check { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--mut); overflow-wrap: anywhere; }
 .cw-log li.head { color: var(--ink); font-weight: 600; margin-top: 6px; }
 .cw .cw-sl-sum:disabled { cursor: default; }
+
+/* the same pictures in the code editor's AI panel */
+.aichat .cw-shots { --line: rgba(127,127,127,.28); --panel: rgba(127,127,127,.08); --mut: #8b90a0; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); margin-top: 8px; }
+.aichat .cw-shot { color: inherit; cursor: pointer; }
+.aichat .cw-shot img, .aichat .cw-shot-none { height: 130px; }

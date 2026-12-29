@@ -10,7 +10,8 @@ import { saveShots } from '../lib/shots'
 import AskModal, { normalizeAsk } from './AskModal'
 import { useAuth } from '../lib/auth'
 import { landmarks, streamingFiles, describeCommand, changeSize, lineCount } from '../lib/worklog'
-import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools, checkProject } from '../lib/ai'
+import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools } from '../lib/ai'
+import { previewAndFix, checkText, withRecord, noRecord, hasPage, shotOnly, VISUAL, HELLO } from '../lib/finish'
 import { resolveOp, remapOps } from '../lib/ops'
 import { getLanguageFromPath } from '../lib/fs'
 import { THEMES } from '../lib/settings'
@@ -53,38 +54,6 @@ const QUICK = [
 // small talk / questions with no file work: answer directly, no plan
 const CASUAL = /^(?!.*\b(create|make|build|add|fix|change|edit|update|write|remove|delete|rename|implement|refactor|generate|design|style|convert|move|replace|install|run)\b)[\s\S]{0,160}$/i
 
-// a bare hello or thanks needs no tools; everything else lets the AI decide
-const HELLO = /^\s*(hi|hello|hey|yo|thanks|thank you|ok|okay|nice|cool|good (morning|afternoon|evening))[\s!.,]*$/i
-
-// files that change how a page looks or runs, so the result should be previewed
-const VISUAL = /\.(html?|css|jsx?|tsx?|mjs|vue|svelte|svg)$/i
-const hasPage = (files) => Object.keys(files || {}).some((p) => /\.html?$/i.test(p))
-const SHOT_ASK = /\b(screen ?shots?|preview it|show me (the |my )?(site|website|page|app|design)|how (does )?(it|the (site|website|page|app)) looks?)\b/i
-// asking only to see it (and not a page on the web): preview, fix what is broken, send the pictures
-const shotOnly = (p) => SHOT_ASK.test(p) && !/\b(create|build|add|change|edit|update|remove|delete|rename|implement|redesign|write)\b/i.test(p) && !/https?:|www\.|\w\.(com|org|net|io|ng|app|dev)\b/i.test(p)
-
-/** What really happened in a reply, written by the app (never by the model). */
-export function checkText(c) {
-  const bits = []
-  if (c.shots) bits.push(`Previewed in a real browser and posted ${c.shots} screenshot${c.shots === 1 ? '' : 's'}`)
-  else bits.push(`No screenshot was taken${c.reason ? `: ${c.reason}` : ''}`)
-  if (c.fixed) bits.push(`fixed ${c.fixed} problem${c.fixed === 1 ? '' : 's'} it found`)
-  if (c.left?.length) bits.push(`still there: ${c.left.slice(0, 3).join(' | ')}${c.left.length > 3 ? ` and ${c.left.length - 3} more` : ''}`)
-  else if (c.shots) bits.push(c.looked ? 'no serious problem seen' : 'no errors found by the automatic check (the AI did not view the pictures)')
-  return `${bits.join(' · ')}.`
-}
-
-// told to the model with the history, so it cannot contradict what was done
-const record = (m) => {
-  const parts = [
-    m.changed?.length ? `files changed: ${m.changed.map((c) => c.path).join(', ')}` : 'no files changed',
-    `screenshots posted in the chat: ${m.shots?.length ? `${m.shots.length} (${m.shots.map((s) => s.label).join(', ')})` : 'none'}`,
-    m.check ? checkText(m.check) : '',
-  ].filter(Boolean)
-  return `[App record: ${parts.join('; ')}]`
-}
-const withRecord = (list) => list.map((m) => (m.role === 'assistant' ? { ...m, text: `${m.text || ''}\n${record(m)}` } : m))
-const noRecord = (t) => String(t || '').replace(/\[App record[^\n]*\]/g, '').trim()
 
 const greeting = () => {
   const h = new Date().getHours()
@@ -330,42 +299,19 @@ export default function CoworkMode({
     return saved.length
   }
 
-  // preview the project, fix what is broken, preview again; only the finished result is photographed for the chat
+  // preview, fix what is broken, preview again; only the finished result is photographed for the chat
   const checkAndShow = async (id, job) => {
     const { prompt, current, changed } = job
-    const now = nowLine(id)
-    const note = (kind, title, detail) => addEvent(id, { type: 'act', items: [{ kind, title, detail }] })
-    let result = null, looks = 0, left = []
-    const tried = new Set() // problems a fix was made for
-    for (let round = 0; !ABORT.stop; round++) {
-      now(round ? 'Previewing again after the fix' : 'Previewing it in a real browser')
-      try { result = await checkProject({ files: current, task: prompt }) } catch (e) { result = { available: false, reason: String(e?.message || e).slice(0, 160), serious: [], seen: [], shots: [] } }
-      // what the eye finds gets one round of fixing; errors and broken layout get up to three
-      const seen = looks < 1 ? result.seen || [] : []
-      left = [...(result.serious || []), ...(result.seen || [])]
-      const problems = [...(result.serious || []), ...seen]
-      if (result.available) note(problems.length ? 'warn' : 'preview', problems.length ? `The preview showed ${problems.length} problem${problems.length === 1 ? '' : 's'}` : 'Previewed it: nothing serious is broken', problems.join('\n') || undefined)
-      if (!problems.length || round >= 3) break
-      if (seen.length) looks++
-      now('Fixing what the preview showed')
-      let ops = []
-      try {
-        const res = await streamAgent({
-          prompt: `You built this for the request: "${prompt.slice(0, 600)}". A real browser preview of it found these problems:\n${problems.map((p) => `- ${p}`).join('\n')}\nFix all of them now with the smallest correct changes. Do not ask anything and do not change anything else.`,
-          files: current, activeFile: null, history: [], model: settings.model, thinking: settings.thinking || 'medium', behavior: settings.behavior || 'friendly', images: [], studio: true,
-        }, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => now(describeCommand(cmd)))
-        ops = clean(current, res.operations)
-        if (ops.length) await commit(id, 'Chats: fixed what the preview showed', ops, current, changed)
-      } catch (e) { note('warn', 'The fix did not go through', String(e?.message || e).slice(0, 200)); break }
-      if (!ops.length) break
-      problems.forEach((p) => tried.add(p))
-    }
-    if (!result) return
-    now('Sending the screenshots')
-    const shots = result.shots?.length ? await addShots(id, result.shots) : 0
-    const check = { shots, fixed: [...tried].filter((p) => !left.includes(p)).length, left, looked: !!result.looked, reason: result.reason || '' }
-    patchAssistant(id, { check })
-    return check
+    const done = await previewAndFix({
+      prompt, files: current, settings, stopped: () => ABORT.stop, now: nowLine(id),
+      note: (kind, title, detail) => addEvent(id, { type: 'act', items: [{ kind, title, detail }] }),
+      writing: (full) => (/"path"|<<<FILE/.test(full) ? writingNow(full) : ''),
+      apply: async (ops) => { const good = clean(current, ops); if (good.length) await commit(id, 'Chats: fixed what the preview showed', good, current, changed); return good.length },
+    })
+    if (!done) return undefined
+    if (done.images.length) await addShots(id, done.images)
+    patchAssistant(id, { check: done.check })
+    return done.check
   }
 
   const runSteps = async (id, job, steps) => {

@@ -217,7 +217,7 @@ export default function SettingsModal({ settings, onChange, onClose, onUpgrade, 
             <Row label="Web search" hint="Let the AI look things up when a question needs it">
               <Toggle value={web} onChange={(v) => { setWeb(v); setWebState(v) }} />
             </Row>
-            <Row label="Test after applying" hint="Agent opens the preview after changes and fixes errors">
+            <Row label="Test after applying" hint="For dev servers and non-web projects. Web pages are always previewed and fixed.">
               <Toggle value={!!testAfterApply} onChange={(v) => onTestToggle?.(v)} />
             </Row>
             <Row label="AI can ask me questions" hint="When it needs a decision, it pops up a question with options. Turn off and it decides by itself.">
@@ -235,9 +235,6 @@ export default function SettingsModal({ settings, onChange, onClose, onUpgrade, 
 
             <Row label="AI nickname" hint="What the AI should be called">
               <input className="sp-input" style={{ width: 160 }} maxLength={24} value={settings.aiName || ''} placeholder="e.g. Nova" onChange={(e) => set('aiName', e.target.value)} />
-            </Row>
-            <Row label="Team mode" hint="Several AIs build different parts at the same time">
-              <Toggle value={!!settings.team} onChange={(v) => set('team', v)} />
             </Row>
             <Row label="Reply typing speed" hint="How fast the AI text appears in chat">
               {seg('typingSpeed', [['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']])}

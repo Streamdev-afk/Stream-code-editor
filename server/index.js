@@ -668,6 +668,7 @@ app.post('/api/chat', async (req, res) => {
   if (!messages || !Array.isArray(messages)) return res.status(400).json({ error: 'messages required' })
 
   const behavioralSuffix = getBehavioralPrefix(behavior) + personaBlock(req.body.persona) + rulesBlock(req) + askBlock(req, 'chat')
+    + (req.body.studio === true ? capabilityBlock({ user: req.user, web: req.body.web, talkOnly: true }) : '') + toolNotesBlock(req)
   // Sending a whole big file with every message burns tokens: cap it
   const MAX_CHAT_CODE = 6000
   const codeForPrompt = code && code.length > MAX_CHAT_CODE

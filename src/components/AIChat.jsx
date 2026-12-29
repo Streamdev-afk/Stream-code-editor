@@ -5,7 +5,10 @@ import RichText from './RichText'
 import ImageGallery from './ImageGallery'
 import { getWeb, setWeb } from '../lib/web'
 import { useState, useRef, useEffect } from 'react'
-import { streamAgent, planTask, buildDigest, isOverviewQuestion, askQuestionsOn } from '../lib/ai'
+import { streamAgent, planTask, buildDigest, isOverviewQuestion, askQuestionsOn, gatherTools } from '../lib/ai'
+import { withRecord, noRecord, shotOnly, hasPage } from '../lib/finish'
+import { saveShots } from '../lib/shots'
+import Shots from './Shots'
 import AskModal, { extractAsk, normalizeAsk } from './AskModal'
 import ActivityLog from './ActivityLog'
 import TeamPanel from './TeamPanel'
@@ -65,8 +68,6 @@ export default function AIChat({
   onModelChange,
   onThinkingChange,
   onBehaviorChange,
-  testAfterApply,
-  onTestToggle,
   team,
   onTeamToggle,
   planningMode = true,
@@ -76,6 +77,7 @@ export default function AIChat({
   onNewSession,
   onRenameSession,
   onDeleteSession,
+  onScreenshot,
 }) {
   const [showSessions, setShowSessions] = useState(false)
   const [webOn, setWebOn] = useState(getWeb())
@@ -199,6 +201,17 @@ useEffect(() => {
   return () => window.removeEventListener('stream-test-result', handler)
 }, [])
 
+  // ION's tools, picked by the AI itself. onLabel shows what is running; pictures it takes are kept for the reply.
+  const runTools = async (text, onLabel) => {
+    const used = [], images = []
+    const toolNotes = await gatherTools(
+      { task: `Request: ${text}\nFiles in the project: ${Object.keys(files || {}).join(', ') || 'none yet'}`, files: files || {}, project: activeSessionId },
+      (t) => { if (t.status === 'running') onLabel(t.label); else used.push({ kind: t.status === 'failed' ? 'warn' : 'search', title: t.label, detail: t.detail }); if (t.images) images.push(...t.images) },
+    )
+    const shots = images.length ? await saveShots(images) : []
+    return { toolNotes, used, shots }
+  }
+
   const sendChat = async (text, imgs = []) => {
     const userMsg = { role: 'user', text, time: Date.now(), ...(imgs.length ? { imageCount: imgs.length } : {}) }
 
@@ -215,13 +228,16 @@ useEffect(() => {
     const setLast = (t) =>
       setMessages((m) => {
         const c = [...m]
-        c[c.length - 1] = { role: 'assistant', text: t, time: Date.now() }
+        c[c.length - 1] = { role: 'assistant', text: noRecord(t), time: Date.now(), ...(tools?.used.length ? { activity: tools.used } : {}), ...(tools?.shots.length ? { shots: tools.shots } : {}) }
         return c
       })
 
+    let tools = null
     try {
       const persona = await loadActivePersona().catch(() => '')
-      const apiMessages = newMessages
+      tools = CASUAL.test(text) ? { toolNotes: '', used: [], shots: [] } : await runTools(text, (label) => setLast(label))
+      if (tools.used.length) setLast('')
+      const apiMessages = withRecord(newMessages)
         .filter((m) => !(m.role === 'assistant' && /^Hey! I'm (Stream|Qoders)/.test(m.text)))
         .map((m) => ({ role: m.role, content: m.text }))
 
@@ -243,9 +259,9 @@ useEffect(() => {
         const body = explore
           ? {
               messages: apiMessages, language, activeFile, model, thinking, behavior, images: imgs, web: getWeb(), persona,
-              explore: true, noShell: creation, fileIndex: index, observations, turn, lastRound,
+              explore: true, noShell: creation, fileIndex: index, observations, turn, lastRound, studio: true, toolNotes: tools.toolNotes,
             }
-          : { messages: apiMessages, code, language, model, thinking, behavior, activeFile, images: imgs, web: getWeb(), persona, ...(digest ? { digest } : {}) }
+          : { messages: apiMessages, code, language, model, thinking, behavior, activeFile, images: imgs, web: getWeb(), persona, studio: true, toolNotes: tools.toolNotes, ...(digest ? { digest } : {}) }
 
         const controller = new AbortController()
         const timeoutId = setTimeout(() => controller.abort(), 60000)
@@ -398,7 +414,7 @@ useEffect(() => {
       if (planningMode && onPlanReady && !RUN_INTENT.test(text) && !CASUAL.test(text)) {
         let planResult = null
         try { planResult = await planTask(
-  { prompt: text, files, activeFile, history: messages, model, thinking, behavior, images: imgs, team: !!team, teamSize: getTeamMembers().length, onStatus: showReading },
+  { prompt: text, files, activeFile, history: withRecord(messages), studio: true, model, thinking, behavior, images: imgs, team: !!team, teamSize: getTeamMembers().length, onStatus: showReading },
           (_chunk, full) => {
             let hint = 'Analyzing project…'
             if (full.length > 200) hint = 'Drafting plan…'
@@ -435,7 +451,7 @@ useEffect(() => {
           const c = [...m]
           c[c.length - 1] = {
             role: 'assistant',
-            text: `Here is my plan${planResult.title ? ` for "${planResult.title}"` : ''}. Nothing has been changed yet.\n\n${(planResult.steps || []).map((st, i) => `${i + 1}. ${st.title}${st.description ? ': ' + st.description : ''}`).join('\n')}\n\nCheck the steps in the window and press Execute when you are happy, or edit them first.`,
+            text: `${noRecord(planResult.message) ? `${noRecord(planResult.message)}\n\n` : ''}Here is my plan${planResult.title ? ` for "${planResult.title}"` : ''}. Nothing has been changed yet.\n\n${(planResult.steps || []).map((st, i) => `${i + 1}. ${st.title}${st.description ? ': ' + st.description : ''}`).join('\n')}\n\nCheck the steps in the window and press Execute when you are happy, or edit them first.`,
             time: Date.now(),
             activity: acts([{ kind: 'plan', title: `Planned ${stepCount} step${stepCount === 1 ? '' : 's'}`, detail: (planResult.steps || []).map((st, i) => `${i + 1}. ${st.title}`).join('\n') }]),
           }
@@ -449,8 +465,12 @@ useEffect(() => {
       }
 
       // Fallback: direct agent (no planning)
+      const tools = CASUAL.test(text) || RUN_INTENT.test(text) ? { toolNotes: '', used: [], shots: [] }
+        : await runTools(text, (label) => setMessages((m) => [...m.slice(0, -1), { role: 'assistant', text: label, time: Date.now(), _status: true }]))
+      // what the tools did goes on the reply, whichever way it ends
+      const extra = () => ({ ...(acts(tools.used).length ? { activity: acts(tools.used) } : {}), ...(tools.shots.length ? { shots: tools.shots } : {}) })
       const plan = await streamAgent(
-  { prompt: text, files, activeFile, history: messages, model, thinking, behavior, images: imgs, onStatus: showReading },
+  { prompt: text, files, activeFile, studio: true, toolNotes: tools.toolNotes, history: withRecord(messages), model, thinking, behavior, images: imgs, onStatus: showReading },
   (_chunk, full) => {
           let hint = 'Analyzing project…'
           if (full.length > 200) hint = 'Planning changes…'
@@ -467,7 +487,7 @@ useEffect(() => {
       if ((!plan.operations || plan.operations.length === 0) && agentAsk) {
         setMessages((m) => {
           const c = [...m]
-          c[c.length - 1] = { role: 'assistant', text: plan.explanation || agentAsk.question, time: Date.now(), ...(cmds.length ? { activity: acts() } : {}) }
+          c[c.length - 1] = { role: 'assistant', text: noRecord(plan.explanation) || agentAsk.question, time: Date.now(), ...extra() }
           return c
         })
         setAsk({ ...agentAsk, mode: 'agent', original: text })
@@ -479,9 +499,9 @@ useEffect(() => {
           const c = [...m]
           c[c.length - 1] = {
             role: 'assistant',
-            text: (plan.explanation || 'No changes needed.') + (hasActions ? '\n\nWaiting for your approval below.' : ''),
+            text: (noRecord(plan.explanation) || 'No changes needed.') + (hasActions ? '\n\nWaiting for your approval below.' : ''),
             time: Date.now(),
-            ...(cmds.length ? { activity: acts() } : {}),
+            ...extra(),
           }
           return c
         })
@@ -499,9 +519,10 @@ setMessages((m) => {
   const c = [...m]
   c[c.length - 1] = {
     role: 'assistant',
-    text: `${plan.explanation}${planLines}${opsLine}`,
+    text: `${noRecord(plan.explanation)}${planLines}${opsLine}`,
     time: Date.now(),
-    activity: acts([{ kind: 'plan', title: `Proposed ${plan.operations.length} file change${plan.operations.length === 1 ? '' : 's'}`, detail: plan.operations.map((o) => `${o.type === 'delete_file' ? 'delete' : o.type === 'edit_file' ? 'edit  ' : 'write '} ${o.path}`).join('\n') }]),
+    ...(tools.shots.length ? { shots: tools.shots } : {}),
+    activity: acts([...tools.used, { kind: 'plan', title: `Proposed ${plan.operations.length} file change${plan.operations.length === 1 ? '' : 's'}`, detail: plan.operations.map((o) => `${o.type === 'delete_file' ? 'delete' : o.type === 'edit_file' ? 'edit  ' : 'write '} ${o.path}`).join('\n') }]),
   }
   return c
 })
@@ -524,9 +545,9 @@ setMessages((m) => {
     const last = messages[messages.length - 1]
     if (!last || last.role !== 'assistant' || last._askDone || !/\[\[ASK\]\]/.test(last.text || '')) return
     const { text, ask: q } = extractAsk(last.text)
-    setMessages((m) => { const c = [...m]; c[c.length - 1] = { ...last, text, _askDone: true }; return c })
     // chat mode is just chatting: no question pop-up (the question stays in the text)
-    if (q) setMessages((m) => { const c = [...m]; c[c.length - 1] = { ...c[c.length - 1], text: (text + '\n\n' + q.question + (q.options && q.options.length ? '\n' + q.options.map((o) => '- ' + o).join('\n') : '')).trim(), _askDone: true }; return c })
+    const question = q ? '\n\n' + q.question + (q.options?.length ? '\n' + q.options.map((o) => '- ' + o).join('\n') : '') : ''
+    setMessages((m) => { const c = [...m]; c[c.length - 1] = { ...last, text: (text + question).trim(), _askDone: true }; return c })
   }, [streaming, messages])
 
   // "Select" in the preview: run the described change as an agent request
@@ -560,6 +581,12 @@ setMessages((m) => {
       onFirstMessage(text)
     }
 
+    // asking only to see it: the app previews, fixes what is broken and posts the pictures itself
+    if (onScreenshot && !imgs.length && shotOnly(text) && hasPage(files)) {
+      setMessages([...messages, { role: 'user', text, time: Date.now() }])
+      onScreenshot(text)
+      return
+    }
     // after a failed step: a short yes / "fix it" re-runs only the failed steps
     if (onFixFailed && FIX_IT.test(text) && onFixFailed()) {
       setMessages([...messages, { role: 'user', text, time: Date.now() }, { role: 'assistant', text: 'On it. I will redo only the part that failed.', time: Date.now() }])
@@ -638,12 +665,6 @@ setMessages((m) => {
                       })()}
                       {mode === 'agent' && (
                         <label className="more-row">
-                          <span>Test after applying</span>
-                          <input type="checkbox" checked={!!testAfterApply} onChange={(e) => onTestToggle?.(e.target.checked)} />
-                        </label>
-                      )}
-                      {mode === 'agent' && (
-                        <label className="more-row">
                           <span>{plan.can('team') ? '' : '👑 '}Team ({getTeamMembers().length} AIs)</span>
                           <input type="checkbox" checked={!!team && plan.can('team')} onChange={(e) => { if (!plan.can('team')) return lockedMsg('Team mode', 'team'); onTeamToggle?.(e.target.checked) }} />
                         </label>
@@ -660,10 +681,6 @@ setMessages((m) => {
                         <span className="full-access-tip" role="tooltip">
                           Warning: this gives the AI full access to your files and terminal. It edits files and runs commands by itself, with no confirmation, and keeps fixing errors until it works. Uses more tokens.
                         </span>
-                      </label>
-                      <label className="more-row">
-                        <span>Web search</span>
-                        <input type="checkbox" checked={webOn} onChange={() => { setWeb(!webOn); setWebOn(!webOn) }} />
                       </label>
                       <button className="more-row more-link" type="button" onClick={() => { setShowMore(false); setShowTeam(true) }}>
                         <span>Team &amp; characters…</span>
@@ -827,7 +844,7 @@ setMessages((m) => {
                   <span className="chat-author">{isUser ? 'You' : 'Qoders'}</span>
                   <span className="chat-time">{fmtTime(msg.time || Date.now())}</span>
                 </div>
-                {(msg.text || showTyping || isUser || msg._status || !msg.activity) && (
+                {(msg.text || showTyping || isUser || msg._status || (!msg.activity && !msg.shots)) && (
                 <div className={`chat-text ${msg._status ? 'chat-status' : ''}`}>
                   {showTyping ? (
                     <span className="typing-dots" aria-label="thinking"><i /><i /><i /></span>
@@ -855,6 +872,7 @@ setMessages((m) => {
                   </div>
                 )}
                 {!isUser && msg.activity && <ActivityLog items={msg.activity} />}
+                {!isUser && msg.shots?.length > 0 && <Shots shots={msg.shots} />}
                 {!isUser && msg._crew && !crewDone.includes(msg.time) && !streaming && i === messages.length - 1 && (
                   <div className="crew-actions">
                     <button className="action-btn" onClick={() => confirmCrew(i, msg)}>Looks right, build it</button>

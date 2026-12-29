@@ -25,6 +25,8 @@
 .m-fill { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .m-fill > * { flex: 1; min-height: 0; width: 100% !important; max-width: none !important; border: 0 !important; border-radius: 0 !important; }
 .m-panel > .aichat, .m-panel > .preview-wrap { flex: 1; min-height: 0; width: 100% !important; max-width: none !important; border: 0 !important; border-radius: 0 !important; margin: 0 !important; height: auto !important; }
+/* App.css hides the desktop AI column on small screens; the phone tab is this one and must show */
+.m-panel > .aichat { display: flex !important; }
 .m-code { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .m-code > div:last-child { flex: 1; min-height: 0; }
 .m-code .tabs-bar { height: 42px; }
@@ -90,3 +92,12 @@
 .byok-clear { color: #ef4444; }
 .byok-on { font-size: 12.5px; color: var(--accent-hover); }
 .byok-ok { font-size: 12.5px; color: var(--accent-hover); }
+
+/* the AI panel's pickers: App.css hides button text on small screens, which left them as empty pills */
+@media (max-width: 768px) {
+  .aichat .model-btn span, .aichat .thinking-btn span { display: inline-flex !important; }
+  .aichat .behavior-btn .behavior-icon { display: inline !important; }
+  .aichat .panel-grip { display: none; }
+  .aichat .model-switcher { display: inline-flex !important; }
+  .composer-tools .model-btn, .composer-tools .thinking-btn { max-width: 124px; }
+}

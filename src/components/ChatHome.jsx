@@ -4,7 +4,6 @@ import Resizer from './Resizer'
 // The "complete chat screen": shown when the editor and the file tree are both closed.
 export default function ChatHome({ sessions, activeId, onSelect, onNew, onDelete, onSettings, user, planName, onLogin, account }) {
   const [q, setQ] = useState('')
-  const [plugOpen, setPlugOpen] = useState(true)
   const [accOpen, setAccOpen] = useState(false)
   const list = (sessions || []).filter((s) => !q.trim() || (s.title || '').toLowerCase().includes(q.trim().toLowerCase()))
   return (
@@ -22,16 +21,6 @@ export default function ChatHome({ sessions, activeId, onSelect, onNew, onDelete
             <button title="Delete chat" onClick={(e) => { e.stopPropagation(); onDelete(s.id) }}>✕</button>
           </div>
         ))}
-      </div>
-      <div className="ch-sec ch-plugins">
-        <header onClick={() => setPlugOpen((o) => !o)}>Plugins <span>{plugOpen ? '▾' : '▸'}</span></header>
-        {plugOpen && (
-          <div className="ch-body" style={{ maxHeight: 220 }}>
-            <button className="ch-btn" onClick={onSettings}>🧩 Extensions</button>
-            <button className="ch-btn" onClick={onSettings}>🔌 MCP servers</button>
-          </div>
-        )}
-        {plugOpen && <Resizer target=".chat-home .ch-plugins" edge="top" min={80} max={420} storeKey="ch-plugins" />}
       </div>
       <div className="ch-sec ch-account">
         <header onClick={() => setAccOpen((o) => !o)}>Account &amp; plan <span>{accOpen ? '▾' : '▸'}</span></header>

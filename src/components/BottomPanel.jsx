@@ -8,11 +8,10 @@ const TABS = [
   { id: 'terminal', label: 'Terminal', icon: '⌘' },
   { id: 'output',   label: 'Output',   icon: '▤' },
   { id: 'problems', label: 'Problems', icon: '⚠' },
-  { id: 'debug',    label: 'Debug',    icon: '🐞' },
 ]
 export default function BottomPanel({ open, onClose, consoleMessages, files, onFilesChange, projectId }) {
   const [activeTab, setActiveTab] = useState('output')
-  const [cleared, setCleared] = useState(false)
+  const [cleared, setCleared] = useState(null) // the last line that was cleared away
   useEffect(() => {
     const h = () => setActiveTab('terminal')
     window.addEventListener('qoders-open-terminal', h)
@@ -28,7 +27,9 @@ export default function BottomPanel({ open, onClose, consoleMessages, files, onF
     return () => { window.removeEventListener('qoders-problems', h); window.removeEventListener('qoders-open-problems', o) }
   }, [])
 
-  const messages = cleared ? [] : (consoleMessages || [])
+  // only what arrived after the last Clear
+  const all = consoleMessages || []
+  const messages = cleared ? all.slice(all.lastIndexOf(cleared) + 1) : all
 
   useEffect(() => {
     if (activeTab === 'output') {
@@ -83,7 +84,7 @@ export default function BottomPanel({ open, onClose, consoleMessages, files, onF
         {activeTab === 'output' && messages.length > 0 && (
           <button
             className="bottom-action-btn"
-            onClick={() => setCleared(true)}
+            onClick={() => setCleared(all[all.length - 1])}
             title="Clear output"
           >
             <Icon name="trash" size={13} /> Clear
@@ -119,7 +120,7 @@ export default function BottomPanel({ open, onClose, consoleMessages, files, onF
               <div ref={outputEndRef} />
             </div>
           )
-        ) : activeTab === 'terminal' ? null : activeTab === 'problems' ? (
+        ) : activeTab !== 'problems' ? null : (
           problems.length === 0 ? (
           <div className="bottom-placeholder">
             <div className="placeholder-icon">⚠</div>
@@ -140,14 +141,6 @@ export default function BottomPanel({ open, onClose, consoleMessages, files, onF
             ))}
           </div>
           )
-        ) : (
-          <div className="bottom-placeholder">
-            <div className="placeholder-icon">🐞</div>
-            <div className="placeholder-title">Debug console</div>
-            <div className="placeholder-hint">
-              Debug output will appear here.
-            </div>
-          </div>
         )}
         {termOn && (
           <div style={{ display: activeTab === 'terminal' ? 'flex' : 'none', flex: 1, minHeight: 0, height: '100%', flexDirection: 'column' }}>
