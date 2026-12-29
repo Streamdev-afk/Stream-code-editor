@@ -12,7 +12,7 @@ export const setFullAccess = (v) => { FULL = !!v }
 import { API_BASE } from './api'
 import { apiFetch } from './supabase'
 import { loadActivePersona } from './team'
-import { createShell, runCommand, isReadOnlyCommand } from './shell'
+import { createShell, runReadCommand } from './shell'
 import { remapOps } from './ops'
 import { activeTools, extCatalog } from './mcp'
 import { contextForQuery, chunkText } from './codeindex'
@@ -86,10 +86,7 @@ function buildIndex(files) {
 }
 
 function runForAI(shell, cmd) {
-  if (!isReadOnlyCommand(cmd)) {
-    return 'refused: only read commands are allowed (ls, tree, find, cat, head, tail, sed -n, grep, wc)'
-  }
-  const out = runCommand(shell, cmd).output || '(no output)'
+  const out = runReadCommand(shell, cmd) || '(no output)'
   return out.length > MAX_OUTPUT_CHARS
     ? out.slice(0, MAX_OUTPUT_CHARS) + `\n…(cut at ${MAX_OUTPUT_CHARS} characters, ask for a narrower range)`
     : out

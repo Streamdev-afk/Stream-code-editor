@@ -15,6 +15,7 @@ import LanguageSelect from './components/LanguageSelect'
 import { streamEdit, streamAgent, gatherTools } from './lib/ai'
 import { previewAndFix, checkText, hasPage, VISUAL } from './lib/finish'
 import { saveShots } from './lib/shots'
+import { probeMachine, commandExists, noteMissing, NOT_FOUND, canRunCommands, programOf } from './lib/machine'
 import { resolveOp } from './lib/ops'
 import { stopAI } from './lib/supabase'
 import { usePlan } from './lib/plan'
@@ -581,7 +582,7 @@ const [showLogin, setShowLogin] = useState(false)
       .filter((a) => a.type !== 'run_command' || (typeof a.command === 'string' && a.command.trim() && !/[\r\n]/.test(a.command.trim())))
       .map((a) => ({ type: a.type, message: String(a.message || '').slice(0, 140), repo: String(a.repo || '').slice(0, 100), newRepo: !!a.newRepo, command: String(a.command || '').trim().slice(0, 200), server: String(a.server || '').slice(0, 40), tool: String(a.tool || '').slice(0, 80), args: a.args && typeof a.args === 'object' && !Array.isArray(a.args) && JSON.stringify(a.args).length < 4000 ? a.args : {} }))
       .filter((a) => a.type !== 'mcp_call' || (a.server && a.tool))
-    if (fullRef.current) {
+    if (fullRef.current && canRunCommands()) {
       // full access: commands, preview and checks go ahead without asking. GitHub actions still wait for a click.
       const auto = clean.filter((a) => ['run_command', 'run_preview', 'run_tests'].includes(a.type))
       const rest = clean.filter((a) => !auto.includes(a))
@@ -589,8 +590,8 @@ const [showLogin, setShowLogin] = useState(false)
       if (rest.length) setAiActions(rest)
       return
     }
-    // not asked to run anything: the commands become a copy-and-run suggestion in the chat, nothing runs or pops up
-    if (window.__qodersRunOk === false) {
+    // not asked to run anything (or this is the web, where nothing can run): the commands become a copy-and-run suggestion
+    if (window.__qodersRunOk === false || !canRunCommands()) {
       const cmds = clean.filter((a) => a.type === 'run_command')
       const keep = clean.filter((a) => a.type !== 'run_command')
       if (cmds.length) setMessages((m) => joinAssistant(m, { role: 'assistant', text: `To run it, copy and paste this in the terminal:\n\`\`\`\n${cmds.map((a) => a.command).join('\n')}\n\`\`\``, time: Date.now() }))
@@ -629,17 +630,34 @@ const [showLogin, setShowLogin] = useState(false)
   const cmdBusy = useRef(false)
   const cmdAnyTest = useRef(false)
   const cmdGoal = useRef('')
+  const askedInstead = useRef(new Set()) // missing programs the AI was already told about
 
   useEffect(() => {
     const h = (e) => { const list = (e.detail?.commands || []).filter((c) => c && c.command); if (list.length) { cmdGoal.current = e.detail.goal || ''; enqueueCommands(list) } }
     window.addEventListener('qoders-enqueue', h)
     return () => window.removeEventListener('qoders-enqueue', h)
   })
-  const startNextCommand = () => {
+  const startNextCommand = async () => {
     const next = cmdQueue.current.shift()
     if (!next) { setCmdActive(false); finishCommands(); return }
     setCmdActive(true)
     cmdBusy.current = true
+    // a program this computer does not have is never started: say so and give the AI one chance to use another
+    const folder = await linkedFolder(activeSession.id).then((l) => l?.path).catch(() => '')
+    await probeMachine(folder)
+    const exists = await commandExists(next.command, folder)
+    if (!cmdBusy.current) { setCmdActive(false); return } // stopped while looking
+    if (!exists) {
+      const name = programOf(next.command)
+      stopCommands()
+      setCmdActive(false)
+      setMessages((m) => joinAssistant(m, { role: 'assistant', text: `I did not run \`${next.command}\`: \`${name}\` is not installed on this computer (or not on its PATH).`, time: Date.now() }))
+      if (!askedInstead.current.has(name)) {
+        askedInstead.current.add(name)
+        setPendingAi({ prompt: `\`${next.command}\` was not run because \`${name}\` does not exist on this computer. Do the same job with a program that is listed as installed, or tell me in one or two sentences what to install. Never use \`${name}\` again.`, shown: null })
+      }
+      return
+    }
     cmdAnyTest.current = cmdAnyTest.current || !!next.test
     addActivity([{ kind: 'terminal', title: `Running on your computer: ${next.command}`, detail: next.message || '' }])
     clearTerminalCtx() // the AI only reads what THIS command prints, not older errors
@@ -694,6 +712,7 @@ const [showLogin, setShowLogin] = useState(false)
       if (!cmdBusy.current) return
       const bad = d.running ? /error|failed|cannot find|not found|exception|traceback|EADDRINUSE|ENOENT|SyntaxError/i.test(d.output) : d.code !== 0
       if (bad) {
+        if (NOT_FOUND.test(d.output || '')) noteMissing(d.cmd)
         const done = cmdResults.current.map((r) => r.cmd)
         stopCommands()
         if (!d.test) {
@@ -1209,6 +1228,8 @@ const saveActive = () => {
   noteLayout(activeSession.id, files, activeSession.title) // decides which folder inside the chosen one holds this project
   window.__qodersTitle = activeSession.title
   useEffect(() => { linkedFolder(activeSession.id).then(setDiskFolder) }, [activeSession.id])
+  // look once at what is installed here, so the AI knows before it asks to run anything
+  useEffect(() => { if (diskFolder?.path) probeMachine(diskFolder.path).catch(() => {}) }, [diskFolder])
 
   const diskSaveActive = async () => {
     if (!activeFile) return

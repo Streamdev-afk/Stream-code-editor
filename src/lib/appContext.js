@@ -1,3 +1,4 @@
+import { describeMachine } from './machine'
 // What the AI knows about the editor itself, the user's accounts, and what just happened.
 // Kept in a small module so every request can read it without passing props around.
 const state = { terminal: [], console: [], github: null, aiName: '', userName: '', memory: '', progress: '', workspace: '' }
@@ -24,6 +25,7 @@ export function buildAppContext() {
   if (state.aiName) who.push(`The user named you "${state.aiName}". Answer to that name.`)
   if (state.github) who.push(state.github.connected ? `GitHub is connected as ${state.github.login || 'an account'}.` : 'GitHub is NOT connected yet (Settings > GitHub, then paste a token).')
   if (who.length) parts.push('## ACCOUNTS\n' + who.join('\n'))
+  parts.push(describeMachine())
   if (state.workspace) parts.push(state.workspace)
   const term = tail(state.terminal, 40, 3500)
   const cons = tail(state.console, 25, 1800)

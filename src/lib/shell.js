@@ -458,3 +458,53 @@ export function autocomplete(shell, partial) {
   tokens[tokens.length - 1] = match.name + (match.isDir ? '/' : '')
   return tokens.join(' ')
 }
+
+// ------------------------------------------------------------
+// what the AI types, read the forgiving way
+// ------------------------------------------------------------
+
+// split on ; && || or | but never inside quotes
+function splitOutsideQuotes(line, seps) {
+  const parts = []
+  let cur = '', quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (quote) { if (c === quote) quote = ''; cur += c; continue }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue }
+    if (c === '\\' && i + 1 < line.length) { cur += c + line[++i]; continue }
+    const sep = seps.find((x) => line.startsWith(x, i))
+    if (sep) { parts.push(cur); cur = ''; i += sep.length - 1; continue }
+    cur += c
+  }
+  parts.push(cur)
+  return parts.map((p) => p.trim()).filter(Boolean)
+}
+
+// Windows names for the same reading commands
+const ALIASES = { dir: 'ls', type: 'cat', 'get-content': 'cat', 'get-childitem': 'ls', findstr: 'grep', 'select-string': 'grep' }
+const translate = (part) => {
+  const clean = part.replace(/\s*[12]?>\s*(\/dev\/null|nul)\b/gi, '').replace(/\s*2>&1/g, '').trim()
+  const word = clean.split(/\s+/)[0] || ''
+  const alias = ALIASES[word.toLowerCase()]
+  return alias ? alias + clean.slice(word.length).replace(/\s\/[a-z](?=\s|$)/gi, '') : clean
+}
+
+const ONLY = 'Only these read commands work here: ls, tree, find, cat, head, tail, sed -n, grep, wc. Programs (npm, node, python, git) cannot run here: do not try them again.'
+
+export function runReadCommand(shell, line) {
+  const out = []
+  let at = shell
+  for (const chain of splitOutsideQuotes(String(line || ''), ['&&', '||', ';'])) {
+    let piped = null
+    for (const raw of splitOutsideQuotes(chain, ['|'])) {
+      const part = translate(raw)
+      const word = part.split(/\s+/)[0]
+      if (word === 'cd') { at = { files: at.files, cwd: runCommand(at, part).shell.cwd }; continue }
+      if (!isReadOnlyCommand(part)) return [...out, `${word || raw}: not available. ${ONLY}`].join('\n')
+      // the next command in a pipe reads what the one before printed
+      piped = piped === null ? runCommand(at, part).output : runCommand({ files: { __pipe: { content: piped } }, cwd: '/' }, `${part} __pipe`).output.replace(/ __pipe$/gm, '')
+    }
+    if (piped !== null) out.push(piped)
+  }
+  return out.join('\n')
+}
