@@ -1,4 +1,4 @@
-// Web search for the AI: Groq's built-in search (groq/compound-mini) first, then Tavily/DuckDuckGo as fallbacks.
+// Web search for the AI: Groq's built-in browser_search first, then Tavily/DuckDuckGo as fallbacks.
 const cache = new Map() // query -> { at, results }
 const TTL = 10 * 60 * 1000
 
@@ -23,26 +23,30 @@ async function tavily(query, max) {
   return (j.results || []).map((x) => ({ title: x.title, url: x.url, snippet: (x.content || '').slice(0, 500) }))
 }
 
-// Groq's built-in web search (compound models search the web themselves, no extra key needed)
+// Groq's built-in web search (the browser_search tool on gpt-oss; the old compound models were shut down)
 async function groqSearch(query, max) {
   const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
     body: JSON.stringify({
-      model: process.env.WEB_MODEL || 'groq/compound-mini',
+      model: process.env.WEB_MODEL && !process.env.WEB_MODEL.includes('compound') ? process.env.WEB_MODEL : 'openai/gpt-oss-20b',
+      tools: [{ type: 'browser_search' }],
+      tool_choice: 'required',
+      reasoning_effort: 'low',
       messages: [{ role: 'user', content: `Search the web and answer with the most current, accurate facts for this developer question. Be brief (under 250 words), include exact versions/APIs/errors fixes, and list source URLs.\n\nQuestion: ${query}` }],
-      max_tokens: 700,
+      max_completion_tokens: 2000,
       temperature: 0.1,
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(30000),
   })
   if (!r.ok) throw new Error(`groq search ${r.status}`)
   const j = await r.json()
   const msg = j.choices?.[0]?.message || {}
   const found = (msg.executed_tools || []).flatMap((t) => t.search_results?.results || [])
   const out = []
-  if (msg.content) out.push({ title: 'Summary from live web search', url: '', snippet: String(msg.content).slice(0, 1800) })
+  if (msg.content) out.push({ title: 'Summary from live web search', url: '', snippet: String(msg.content).replace(/【[^】]*】/g, '').slice(0, 1800) })
   for (const x of found.slice(0, max - out.length)) out.push({ title: x.title, url: x.url, snippet: String(x.content || '').slice(0, 300) })
+  if (!out.length) throw new Error('groq search returned nothing')
   return out
 }
 
