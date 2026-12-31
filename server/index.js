@@ -668,7 +668,7 @@ app.post('/api/chat', async (req, res) => {
   if (!messages || !Array.isArray(messages)) return res.status(400).json({ error: 'messages required' })
 
   const behavioralSuffix = getBehavioralPrefix(behavior) + personaBlock(req.body.persona) + rulesBlock(req) + askBlock(req, 'chat')
-    + (req.body.studio === true ? capabilityBlock({ user: req.user, web: req.body.web, talkOnly: true }) : '') + toolNotesBlock(req)
+    + (req.body.studio === true ? capabilityBlock({ user: req.user, web: req.body.web, talkOnly: true }) : '') + TALK_RULES + toolNotesBlock(req)
   // Sending a whole big file with every message burns tokens: cap it
   const MAX_CHAT_CODE = 6000
   const codeForPrompt = code && code.length > MAX_CHAT_CODE
@@ -933,7 +933,15 @@ const INTENT_RULES = `
 - Check ALL FILES before saying a page or file is missing or before making a new one that may already exist. Link to the real file names.
 - To rename or move a file use {"type":"rename_file","path":"old","newPath":"new"}. Never create a new file and delete the old one.
 - Never open, list or write node_modules, dist, build or lock files: it wastes credits and time.
-- In code, always use real line breaks. Never type the two characters \\ and n as a newline.`
+- In code, always use real line breaks. Never type the two characters \\ and n as a newline.
+
+## HOW TO WORK
+- Work out what they want done, not only the words. Short, casual or broken English is normal. If there is one sensible reading, do it; ask only when two readings would lead to very different work.
+- "Fix the dashboard" means find the dashboard in the files and fix that. Do not redo other pages, and do not rename or restyle things they did not mention.
+- Never drop, shorten or empty code, styles or text you were not asked to remove. Never write a comment in place of code ("styles here", "rest unchanged"). To change part of a file use edit_file; use write_file only with the whole file written out.
+- Before you finish, check the result: every linked file exists and has real content, the classes used have styles, buttons and links work, and nothing that was there before has gone missing.
+- If you notice something else broken or missing, say so in one sentence in "explanation".
+- Search results and tool results given to you are there to be used. Never tell them to search or look something up themselves.`
 
 const FILE_BLOCKS = `
 
@@ -1035,13 +1043,18 @@ Split the work between ${n} workers, so no single worker runs out of context and
 // Chats mode ("studio"): the person hands over a whole job, so build it properly, not the bare minimum
 const STUDIO_BRIEF = `
 
-## STUDIO MODE (this overrides any rule above about adding only what was literally asked)
+## STUDIO MODE
+This applies when they ask for something NEW to be built; then it overrides any rule about adding only what was literally asked. When they ask to fix or change something that exists, do exactly that and keep everything else as it is.
 - Be creative and complete, like a senior product designer and developer. A "website" means a real multi-page site (for example Home, About, Services or Menu, Contact) with shared navigation and footer, unless they asked for one page.
 - Modern design: a clear visual identity (colour palette, type pairing), a strong hero, several distinct sections, cards, spacing that breathes, hover states, subtle scroll and entrance animations, working mobile layout, accessible contrast.
 - Write believable copy that fits the subject, never lorem ipsum. Do not invent real people, reviews, awards or contact details; use obviously replaceable placeholders for those.
 - Shared styles go in one CSS file and shared behaviour in one JS file. Every link and button must do something.
 - When planning, give each page its own step (up to 8 steps) and describe in plain words what that step will look like.
 - When carrying out a step, make "explanation" 3 to 6 short sentences saying exactly what you changed in this step: the parts you added, the design choices and how they behave.`
+const TALK_RULES = `
+
+## UNDERSTANDING
+Work out what the person means even when the wording is short, casual or broken. Answer that, directly. If search or tool results are given, use them; never tell the person to search for it themselves.`
 const studioBrief = (req) => (req.body?.studio === true ? STUDIO_BRIEF + capabilityBlock({ user: req.user, web: req.body.web }) : '')
 
 app.post('/api/agent/plan', async (req, res) => {
@@ -1310,15 +1323,38 @@ async function reviewShots(shots, task) {
 }
 app.post('/api/agent/verify', async (req, res) => {
   const { files, task } = req.body
+  const changed = Array.isArray(req.body.changed) ? req.body.changed.filter((p) => typeof p === 'string').slice(0, 60) : []
   if (!files || typeof files !== 'object') return res.status(400).json({ error: 'files required' })
   const limit = await checkLimit(req, 1)
   if (!limit.allowed) return res.status(429).json({ error: limit.message, tier: limit.tier })
   try {
-    const result = await checkProject({ files, task, signedIn: !!req.user, review: reviewShots })
+    const result = await checkProject({ files, task, changed, signedIn: !!req.user, review: reviewShots })
     if (result.available) recordUsage(req, 1)
     res.json(result)
   } catch (err) {
     console.error('Verify error:', err)
+    res.status(500).json({ error: friendlyError(err) })
+  }
+})
+
+// names a chat after what it is about
+app.post('/api/title', async (req, res) => {
+  if (!req.isAuth) return res.status(401).json({ error: 'Sign in first.' })
+  const said = (Array.isArray(req.body?.messages) ? req.body.messages : []).slice(0, 2).map((m) => String(m).slice(0, 600)).filter(Boolean)
+  if (!said.length) return res.status(400).json({ error: 'messages required' })
+  try {
+    let text = ''
+    const stream = guardedStream({
+      model: 'auto', stream: true, temperature: 0.2, max_tokens: 200,
+      messages: [
+        { role: 'system', content: 'Name this chat by what the person wants done, in 2 to 5 words, like a folder name: "Bakery website", "Dashboard chart fix", "Login page design". Reply with the name only. No quotes, no full stop. If the messages ask for nothing yet, reply NONE.' },
+        { role: 'user', content: said.join('\n---\n') },
+      ],
+    })
+    for await (const chunk of stream) text += chunk.choices[0]?.delta?.content || ''
+    const title = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim().split('\n')[0].replace(/^["'*#\s]+|["'*.\s]+$/g, '')
+    res.json({ title: !title || /^none$/i.test(title) || title.length > 48 ? '' : title })
+  } catch (err) {
     res.status(500).json({ error: friendlyError(err) })
   }
 })

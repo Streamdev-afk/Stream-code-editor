@@ -12,11 +12,12 @@ import DiffModal from './components/DiffModal'
 import AgentModal from './components/AgentModal'
 import Preview from './components/Preview'
 import LanguageSelect from './components/LanguageSelect'
-import { streamEdit, streamAgent, gatherTools } from './lib/ai'
-import { previewAndFix, checkText, hasPage, VISUAL } from './lib/finish'
+import { streamEdit, streamAgent, gatherTools, chatTitle } from './lib/ai'
+import { previewAndFix, redoWiped, noteText, hasPage, VISUAL } from './lib/finish'
 import { saveShots } from './lib/shots'
 import { probeMachine, commandExists, noteMissing, NOT_FOUND, canRunCommands, programOf } from './lib/machine'
-import { resolveOp } from './lib/ops'
+import { resolveOp, guardOps } from './lib/ops'
+import { pullFromDisk } from './lib/diskSync'
 import { stopAI } from './lib/supabase'
 import { usePlan } from './lib/plan'
 import { setCtx as setAiCtx, resetSessionCtx, clearTerminalCtx } from './lib/appContext'
@@ -258,6 +259,22 @@ function AppInner() {
   const handleRenameSession = (id, title) => {
     setSessionStore((s) => renameSession(s, id, title))
   }
+  // name a new chat after what is wanted, from the first message or two
+  const userSaid = messages.filter((m) => m.role === 'user' && m.text).slice(0, 2).map((m) => m.text)
+  useEffect(() => {
+    if (activeSession.title !== 'New session' || !userSaid.length) return
+    const id = activeSession.id
+    const quick = userSaid.map(generateTitle).find((t) => t !== 'New session')
+    if (!quick) return
+    handleRenameSession(id, quick)
+    chatTitle(userSaid).then((better) => {
+      if (!better) return
+      // unless it has been renamed by hand in the meantime
+      setSessionStore((s) => (s.sessions.find((x) => x.id === id)?.title === quick ? renameSession(s, id, better) : s))
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSession.id, activeSession.title, userSaid.length])
+
   const handleDeleteSession = (id) => {
     setSessionStore((s) => deleteSession(s, id))
     showToast('Chat deleted', 'info')
@@ -757,9 +774,16 @@ const [showLogin, setShowLogin] = useState(false)
     const ops = (pendingPlan.plan?.operations || []).filter((op) => op && typeof op.path === 'string' && resolveOp(files, op).errors.length === 0)
     if (!ops.length) { setPendingPlan(null); return }
     setEditNote({ title: 'Editing files', sub: ops.slice(0, 2).map((o) => o.path.split('/').pop()).join(', ') + (ops.length > 2 ? ` +${ops.length - 2}` : '') })
-    applyPlan(ops, pendingPlan.plan.explanation, pendingPlan.originalPrompt)
-    const t = setTimeout(() => setEditNote(null), 3500)
-    return () => clearTimeout(t)
+    const { explanation } = pendingPlan.plan, task = pendingPlan.originalPrompt
+    const { good, blocked } = guardOps(files, ops)
+    let t
+    const go = (list) => { if (list.length) applyPlan(list, explanation, task); else setPendingPlan(null); t = setTimeout(() => setEditNote(null), 3500) }
+    if (!blocked.length) { go(good); return () => clearTimeout(t) }
+    showToast(`The AI tried to empty ${blocked.map((b) => b.path).join(', ')}. Asking it to redo that properly.`, 'warn')
+    redoWiped({ blocked, files, prompt: task, settings }).then((again) => {
+      if (!again.good.length) showToast(`${blocked.map((b) => b.path).join(', ')} was left as it was`, 'warn')
+      go([...good, ...again.good])
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPlan, fullAccess])
   const [toast, setToast] = useState(null)
@@ -899,7 +923,7 @@ const [showLogin, setShowLogin] = useState(false)
       pushHistory(`Auto-fix: ${diagnosis.summary || 'agent fix'}`, before, 'ai')
 
       const nextFiles = { ...currentFiles }
-      for (const op of diagnosis.operations) {
+      for (const op of guardOps(currentFiles, diagnosis.operations).good) {
         if (op.type === 'create_file' || op.type === 'write_file') {
           nextFiles[op.path] = {
             content: op.content ?? '',
@@ -948,7 +972,8 @@ const [showLogin, setShowLogin] = useState(false)
   }, [])
   const activeIdRef = useRef(sessionStore.activeSessionId)
   activeIdRef.current = sessionStore.activeSessionId
-  const showPreview = async (task, startFiles) => {
+  const lastChanged = useRef({}) // per chat: what the AI touched last, so "show me" shows that
+  const showPreview = async (task, startFiles, changed = lastChanged.current[activeIdRef.current] || []) => {
     if (previewing.current) return false
     previewing.current = true
     previewStop.current = false
@@ -963,7 +988,7 @@ const [showLogin, setShowLogin] = useState(false)
     const activity = []
     try {
       const done = await previewAndFix({
-        prompt: task, files: current, settings, now: status, stopped: () => previewStop.current,
+        prompt: task, files: current, settings, changed, now: status, stopped: () => previewStop.current,
         note: (kind, title, detail) => activity.push({ kind, title, detail }),
         apply: async (list) => {
           if (activeIdRef.current !== sid) return 0 // never write into another chat's project
@@ -988,7 +1013,7 @@ const [showLogin, setShowLogin] = useState(false)
         },
       })
       const shots = done?.images.length ? await saveShots(done.images) : []
-      const text = done ? checkText(done.check) : 'Stopped before the preview finished.'
+      const text = done ? noteText(done.check) : 'Stopped before the preview finished.'
       patch((x) => ({ messages: [...(x.messages || []).filter((m) => m.id !== id), { role: 'assistant', id, text, time: Date.now(), ...(shots.length ? { shots } : {}), ...(done ? { check: done.check } : {}), ...(activity.length ? { activity } : {}) }] }))
       return shots.length > 0
     } catch (err) {
@@ -1000,8 +1025,10 @@ const [showLogin, setShowLogin] = useState(false)
   }
   // After the AI changed files: web pages get the real preview; dev servers and other projects keep the old console test
   const checkAfter = async (ops, finalFiles, task) => {
+    const touched = [...new Set(ops.map((o) => o.newPath || o.path))]
+    lastChanged.current[activeIdRef.current] = touched
     const page = user && !window.__qodersLocalUrl && hasPage(finalFiles) && ops.some((o) => VISUAL.test(o.newPath || o.path))
-    if (page && await showPreview(task, finalFiles)) return
+    if (page && await showPreview(task, finalFiles, touched)) return
     if (testAfterApply) await runTestLoop(ops, task)
   }
 
@@ -1230,6 +1257,34 @@ const saveActive = () => {
   useEffect(() => { linkedFolder(activeSession.id).then(setDiskFolder) }, [activeSession.id])
   // look once at what is installed here, so the AI knows before it asks to run anything
   useEffect(() => { if (diskFolder?.path) probeMachine(diskFolder.path).catch(() => {}) }, [diskFolder])
+
+  // files added or changed in the folder outside the editor: read them in, so the AI sees them too
+  useEffect(() => {
+    if (!diskFolder?.path || !window.desktop?.diskRead) return undefined
+    const pid = activeSession.id
+    let off = false, busy = false
+    const pull = async () => {
+      if (busy || off) return
+      busy = true
+      try {
+        const found = await pullFromDisk(pid, () => filesRef.current)
+        const names = Object.keys(found)
+        if (!off && names.length && activeIdRef.current === pid) {
+          setFiles((f) => {
+            const next = { ...f }
+            for (const n of names) next[n] = { content: found[n], language: getLanguageFromPath(n) }
+            return next
+          })
+          showToast(`Read ${names.length} new or changed file${names.length === 1 ? '' : 's'} from your folder`, 'ok')
+        }
+      } catch { /* the editor keeps what it has */ } finally { busy = false }
+    }
+    pull()
+    window.addEventListener('focus', pull)
+    const t = setInterval(() => { if (document.hasFocus()) pull() }, 10000)
+    return () => { off = true; clearInterval(t); window.removeEventListener('focus', pull) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diskFolder, activeSession.id])
 
   const diskSaveActive = async () => {
     if (!activeFile) return
@@ -2068,11 +2123,6 @@ case 'importZip': setShowImport(true); break
         messages={messages}
         setMessages={setMessages}
         sessionTitle={activeSession.title}
-        onFirstMessage={(text) => {
-          if (activeSession.title === 'New session') {
-            handleRenameSession(activeSession.id, generateTitle(text))
-          }
-        }}
         onApplyPlan={(plan, prompt) => setPendingPlan({ plan, originalPrompt: prompt })}
         onAiActions={queueAiActions}
         onPlanReady={(plan, prompt) => setPendingPlanning({ plan, originalPrompt: prompt })}
@@ -2284,11 +2334,6 @@ case 'importZip': setShowImport(true); break
         setMessages={setMessages}
                 behavior={settings.behavior || 'friendly'}
         sessionTitle={activeSession.title}
-        onFirstMessage={(text) => {
-          if (activeSession.title === 'New session') {
-            handleRenameSession(activeSession.id, generateTitle(text))
-          }
-        }}
         onApplyPlan={(plan, prompt) => setPendingPlan({ plan, originalPrompt: prompt })}
           onAiActions={queueAiActions}
         onPlanReady={(plan, prompt) => setPendingPlanning({ plan, originalPrompt: prompt })}
@@ -2426,7 +2471,18 @@ case 'importZip': setShowImport(true); break
               }
 
               // Apply the step's operations
-              const ops = (Array.isArray(result.operations) ? result.operations : []).filter((op) => op && typeof op.path === 'string' && op.path.trim() && (!['create_file', 'write_file'].includes(op.type) || typeof (op.content ?? '') === 'string'))
+              const proposed = (Array.isArray(result.operations) ? result.operations : []).filter((op) => op && typeof op.path === 'string' && op.path.trim() && (!['create_file', 'write_file'].includes(op.type) || typeof (op.content ?? '') === 'string'))
+              const guarded = guardOps(currentFiles, proposed)
+              let ops = guarded.good
+              if (guarded.blocked.length) {
+                const names = guarded.blocked.map((b) => b.path).join(', ')
+                showToast(`The AI tried to empty ${names}. Asking it to redo that properly.`, 'warn')
+                const sofar = { ...currentFiles }
+                for (const op of ops) { if (op.type === 'delete_file') delete sofar[op.path]; else if (op.type !== 'rename_file') sofar[op.path] = { content: resolveOp(sofar, op).after } }
+                const again = await redoWiped({ blocked: guarded.blocked, files: sofar, prompt: step.title, settings })
+                ops = [...ops, ...again.good]
+                if (!again.good.length) showToast(`${names} was left as it was`, 'warn')
+              }
               const before = Object.fromEntries(
                 ops.map((op) => [op.path, currentFiles[op.path]?.content ?? null])
               )

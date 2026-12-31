@@ -341,12 +341,20 @@ export async function gatherTools({ task, files, project }, onTool) {
 }
 
 // Previews the project in a real browser: what is broken, and screenshots
-export async function checkProject({ files, task }) {
+/** A 2 to 5 word name for a chat, or '' when the server cannot say. */
+export async function chatTitle(messages) {
+  try {
+    const res = await apiFetch(`${API_BASE}/api/title`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messages }), signal: AbortSignal.timeout(20000) })
+    return res.ok ? String((await res.json()).title || '') : ''
+  } catch { return '' }
+}
+
+export async function checkProject({ files, task, changed }) {
   const send = {}
   for (const [p, f] of Object.entries(files || {})) if (!IGNORED.test(p)) send[p] = { content: f?.content || '' }
   const res = await apiFetch(`${API_BASE}/api/agent/verify`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files: send, task }),
+    body: JSON.stringify({ files: send, task, changed }),
     signal: AbortSignal.timeout(280000),
   })
   const j = await res.json().catch(() => ({}))

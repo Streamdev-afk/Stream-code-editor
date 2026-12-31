@@ -243,7 +243,7 @@ ipcMain.handle('term-download', (e, { id, root, cwd: cwdArg, url, name }) => new
 
 // text files in the project folder that changed since a moment ago (so files a command made show up in the editor)
 const SKIP_DIRS = new Set(['node_modules', '.git', 'venv', '.venv', '__pycache__', 'dist', 'build', '.next', '.cache', 'target', 'release', 'bin', 'obj', 'out', 'platform-tools', 'vendor', 'Pods', '.gradle', '.idea', '.vscode', '.dart_tool', '__MACOSX', 'tmp', 'temp', 'coverage', 'site-packages', 'lib64'])
-const TEXT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|json|html|htm|css|scss|md|txt|py|rb|go|rs|java|c|h|cpp|cs|php|sh|yml|yaml|toml|xml|svg|env|gitignore|sql|vue|svelte)$/i
+const TEXT_EXT = /\.(js|jsx|ts|tsx|mjs|cjs|json|html|htm|css|scss|md|txt|py|rb|go|rs|java|c|h|cpp|cs|php|sh|yml|yaml|toml|xml|svg|env|gitignore|sql|vue|svelte|dart|kt|kts|swift|gradle|properties|ini|cfg|conf|bat|ps1|csv|tsv|log|lock|less|sass|astro|prisma|graphql|proto|lua|r|pl|ex|exs|scala|m|mm|plist)$|^(Dockerfile|Makefile|Procfile|README|LICENSE|\.env\.example)$/i
 async function scanFolder(root, since, limit) {
   const out = {}
   let count = 0

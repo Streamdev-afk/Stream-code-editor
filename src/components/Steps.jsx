@@ -3,7 +3,7 @@ import Icon from './Icon'
 import { summarize } from './ActivityLog'
 
 // Everything the AI does between two of its messages lives in ONE dropdown.
-const Dots = () => <span className="cw-dots" aria-hidden="true"><i /><i /><i /></span>
+const Dots = () => <span className="cw-dots" aria-hidden="true"><i /><i /><i /><i /></span>
 
 const WHAT = { created: 'created', edited: 'edited', removed: 'removed', command: 'command', tool: 'tool' }
 const count = (n, one, many) => (n ? (n === 1 ? one : many.replace('{n}', n)) : '')

@@ -6,7 +6,7 @@ import ImageGallery from './ImageGallery'
 import { getWeb, setWeb } from '../lib/web'
 import { useState, useRef, useEffect } from 'react'
 import { streamAgent, planTask, buildDigest, isOverviewQuestion, askQuestionsOn, gatherTools } from '../lib/ai'
-import { withRecord, noRecord, shotOnly, hasPage } from '../lib/finish'
+import { withRecord, noRecord, shotOnly, hasPage, HELLO } from '../lib/finish'
 import { saveShots } from '../lib/shots'
 import Shots from './Shots'
 import AskModal, { extractAsk, normalizeAsk } from './AskModal'
@@ -235,7 +235,7 @@ useEffect(() => {
     let tools = null
     try {
       const persona = await loadActivePersona().catch(() => '')
-      tools = CASUAL.test(text) ? { toolNotes: '', used: [], shots: [] } : await runTools(text, (label) => setLast(label))
+      tools = HELLO.test(text) ? { toolNotes: '', used: [], shots: [] } : await runTools(text, (label) => setLast(label))
       if (tools.used.length) setLast('')
       const apiMessages = withRecord(newMessages)
         .filter((m) => !(m.role === 'assistant' && /^Hey! I'm (Stream|Qoders)/.test(m.text)))
@@ -465,7 +465,7 @@ useEffect(() => {
       }
 
       // Fallback: direct agent (no planning)
-      const tools = CASUAL.test(text) || RUN_INTENT.test(text) ? { toolNotes: '', used: [], shots: [] }
+      const tools = HELLO.test(text) || RUN_INTENT.test(text) ? { toolNotes: '', used: [], shots: [] }
         : await runTools(text, (label) => setMessages((m) => [...m.slice(0, -1), { role: 'assistant', text: label, time: Date.now(), _status: true }]))
       // what the tools did goes on the reply, whichever way it ends
       const extra = () => ({ ...(acts(tools.used).length ? { activity: acts(tools.used) } : {}), ...(tools.shots.length ? { shots: tools.shots } : {}) })

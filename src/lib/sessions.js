@@ -36,12 +36,18 @@ export function withExtras(remote, local) {
   return remote.map((m) => ({ ...m, ...extras(mine.get(`${m.role}:${Number(m.time)}`)) }))
 }
 
+const SMALL_TALK = /^(hi|hello|hey|yo|good (morning|afternoon|evening)|how are you|thanks|thank you|ok|okay|continue|go|yes|no|help)( there| bro| man)?[\s!.,?]*$/i
+const LEAD = /^(?:(?:hi|hello|hey|ok|okay|so|now|please|pls|yo)\b[\s,!.]*)*(?:(?:can|could|will|would) (?:you|u) (?:please )?|i (?:want|need|would like)(?: you| u)?(?: to)?\s+|help me (?:to )?|let'?s\s+|please\s+)?(?:(?:create|build|make|design|write|develop|generate|give)(?: me| us)?\s+)?(?:(?:a|an|the|my|some)\s+)?/i
+
+/** A short name for a chat from what was asked. 'New session' when the message says nothing yet. */
 export function generateTitle(text) {
-  if (!text) return 'New session'
-  const cleaned = text.trim().replace(/\s+/g, ' ')
-  const firstLine = cleaned.split(/[.!?\n]/)[0].trim()
-  if (firstLine.length <= 40) return firstLine
-  return firstLine.slice(0, 40).trim() + '…'
+  const cleaned = String(text || '').trim().replace(/\s+/g, ' ')
+  if (!cleaned || SMALL_TALK.test(cleaned)) return 'New session'
+  const sentence = cleaned.split(/[.!?\n]/)[0].trim()
+  const core = sentence.replace(LEAD, '').split(/,| (?:that|which|with|and then|but|so that|because) /i)[0].trim() || sentence
+  const words = core.split(' ').slice(0, 6).join(' ')
+  const short = words.length > 42 ? `${words.slice(0, 42).trim()}…` : words
+  return short.charAt(0).toUpperCase() + short.slice(1)
 }
 
 // ---------- Default session ----------

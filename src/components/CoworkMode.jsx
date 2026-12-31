@@ -11,8 +11,8 @@ import AskModal, { normalizeAsk } from './AskModal'
 import { useAuth } from '../lib/auth'
 import { landmarks, streamingFiles, describeCommand, changeSize, lineCount } from '../lib/worklog'
 import { planTask, streamAgent, executeStep, summarizeChanges, gatherTools } from '../lib/ai'
-import { previewAndFix, checkText, withRecord, noRecord, hasPage, shotOnly, VISUAL, HELLO } from '../lib/finish'
-import { resolveOp, remapOps } from '../lib/ops'
+import { previewAndFix, redoWiped, noteText, withRecord, noRecord, hasPage, shotOnly, VISUAL, HELLO } from '../lib/finish'
+import { resolveOp, remapOps, guardOps } from '../lib/ops'
 import { getLanguageFromPath } from '../lib/fs'
 import { THEMES } from '../lib/settings'
 import { fileToDataUrl } from '../lib/image'
@@ -141,21 +141,19 @@ export default function CoworkMode({
   const redraw = () => setTick((n) => n + 1)
   const running = LIVE.size > 0
   const [search, setSearch] = useState('')
-  const [searchOpen, setSearchOpen] = useState(false)
+  const searchRef = useRef(null)
   const [webOn, setWebOn] = useState(getWeb())
   const [navOpen, setNavOpen] = useState(false)
   const read = (k) => { try { return localStorage.getItem(k) === '1' } catch { return false } }
   const [light, setLight] = useState(() => read('ion-cw-light'))
   const [folded, setFolded] = useState(() => read('ion-cw-folded'))
   const [pillGone, setPillGone] = useState(() => read('ion-cw-pill'))
-  const [menu, setMenu] = useState(null) // 'app' | 'title' | 'account' | 'plus' | 'sort'
-  const [recentOrder, setRecentOrder] = useState('new')
+  const [menu, setMenu] = useState(null) // 'title' | 'account' | 'plus'
   const [showFiles, setShowFiles] = useState(false)
   const [peek, setPeek] = useState(null)
   const [renaming, setRenaming] = useState(null)
   const [ask, setAsk] = useState(null) // { question, options, multi, id, prompt, imgs }
   const [listening, setListening] = useState(false)
-  const nav = useRef({ back: [], fwd: [] })
   const taRef = useRef(null)
   const endRef = useRef(null)
   const fileRef = useRef(null)
@@ -191,18 +189,9 @@ export default function CoworkMode({
   // ---- moving between chats ----
   const go = (id) => {
     if (running || id === activeId) return
-    nav.current.back.push(activeId); nav.current.fwd = []
     onSelect(id); setNavOpen(false)
   }
-  const step = (from, to) => {
-    if (running) return
-    const exists = new Set((sessions || []).map((s) => s.id))
-    let id = from.pop()
-    while (id && !exists.has(id)) id = from.pop()
-    if (!id) return
-    to.push(activeId); onSelect(id); redraw()
-  }
-  const newChat = () => { if (running) return; nav.current.back.push(activeId); onNew(); setInput(''); setNavOpen(false) }
+  const newChat = () => { if (running) return; onNew(); setInput(''); setNavOpen(false) }
 
   const patchAssistant = (id, patch) => {
     setMessages((m) => m.map((x) => (x.id === id ? { ...x, ...(typeof patch === 'function' ? patch(x) : patch) } : x)))
@@ -276,6 +265,20 @@ export default function CoworkMode({
     (op) => op && typeof op.path === 'string' && op.path.trim() && (!['create_file', 'write_file'].includes(op.type) || typeof (op.content ?? '') === 'string'),
   ))
 
+  // an edit that would empty a file is refused, then the AI is asked once to do it properly
+  const safe = async (id, job, ops, log) => {
+    const { good, blocked } = guardOps(job.current, clean(job.current, ops))
+    if (!blocked.length) return good
+    const tell = (kind, title, detail) => (log ? log(title, { detail, kind: kind === 'warn' ? 'bad' : 'ok' }) : addEvent(id, { type: 'act', items: [{ kind, title, detail }] }))
+    tell('warn', `Refused an edit that would have emptied ${blocked.map((b) => b.path).join(', ')}`, blocked.map((b) => `${b.path}: ${b.why}`).join('\n'))
+    const sofar = { ...job.current } // so the redo sees the good changes too
+    applyOps(good, sofar)
+    const again = await redoWiped({ blocked, files: sofar, prompt: job.prompt, settings, now: nowLine(id), writing: (full) => (/"path"|<<<FILE/.test(full) ? writingNow(full) : '') })
+    if (again.good.length) tell('ok', `Redone properly: ${[...new Set(again.good.map((o) => o.path))].join(', ')}`)
+    else tell('warn', `${blocked.map((b) => b.path).join(', ')} was left as it was`)
+    return [...good, ...again.good]
+  }
+
   const commit = async (id, label, ops, current, changed, log) => {
     const before = Object.fromEntries(ops.map((op) => [op.path, current[op.path]?.content]))
     pushHistory?.(label, Object.fromEntries(ops.map((op) => [op.path, current[op.path]?.content ?? null])), 'ai')
@@ -300,10 +303,10 @@ export default function CoworkMode({
   }
 
   // preview, fix what is broken, preview again; only the finished result is photographed for the chat
-  const checkAndShow = async (id, job) => {
+  const checkAndShow = async (id, job, before = []) => {
     const { prompt, current, changed } = job
     const done = await previewAndFix({
-      prompt, files: current, settings, stopped: () => ABORT.stop, now: nowLine(id),
+      prompt, files: current, settings, changed: [...changed.keys(), ...before], stopped: () => ABORT.stop, now: nowLine(id),
       note: (kind, title, detail) => addEvent(id, { type: 'act', items: [{ kind, title, detail }] }),
       writing: (full) => (/"path"|<<<FILE/.test(full) ? writingNow(full) : ''),
       apply: async (ops) => { const good = clean(current, ops); if (good.length) await commit(id, 'Chats: fixed what the preview showed', good, current, changed); return good.length },
@@ -360,7 +363,7 @@ export default function CoworkMode({
         }
         const notes = String(result.explanation || '').trim()
         if (notes.length > 3) log('Notes from the AI', { detail: notes.slice(0, 900) })
-        await commit(id, `Chats: ${s.title}`, clean(current, result.operations), current, changed, log)
+        await commit(id, `Chats: ${s.title}`, await safe(id, job, result.operations, log), current, changed, log)
         log(`Step finished in ${Math.max(1, Math.round((Date.now() - began) / 1000))} seconds`, { kind: 'ok' })
         s._done = true
         patchStep(id, s.id, { status: 'done' })
@@ -412,11 +415,11 @@ export default function CoworkMode({
       if (shotOnly(prompt)) {
         patchAssistant(id, { phase: 'working' })
         const job = { prompt, current, changed }
-        const c = await checkAndShow(id, job)
+        // "show me" with no page named means what was worked on last
+        const last = [...thread].reverse().find((m) => m.changed?.length)?.changed.map((c) => c.path) || []
+        const c = await checkAndShow(id, job, last)
         const files = [...changed.entries()].map(([path, type]) => ({ path, label: opLabel(type) }))
-        const text = !c ? 'Stopped before I could preview it.'
-          : c.shots ? (c.fixed ? `Here are the screenshots. I fixed what was broken first${c.left.length ? ', but some things are still there (listed below)' : ''}.` : c.left.length ? 'Here are the screenshots. Some things are still wrong (listed below).' : 'Here are the screenshots.')
-          : `I could not send screenshots: ${c.reason || 'the preview did not return any'}.`
+        const text = c ? '' : 'Stopped before I could preview it.'
         patchAssistant(id, { phase: 'done', now: '', text, changed: files })
         return
       }
@@ -451,7 +454,7 @@ export default function CoworkMode({
         )
         if (used.length) addEvent(id, { type: 'act', items: used })
         const res = await streamAgent({ ...common, toolNotes }, (_c, full) => { if (/"path"|<<<FILE/.test(full)) now(writingNow(full)) }, (cmd) => { now(describeCommand(cmd)); addEvent(id, { type: 'act', items: [{ kind: 'terminal', title: describeCommand(cmd), detail: cmd }] }) })
-        const ops = clean(current, res.operations)
+        const ops = await safe(id, { prompt, current }, res.operations)
         const q = !ops.length ? normalizeAsk(res.ask) : null
         if (q) {
           patchAssistant(id, { phase: 'asking', now: '', text: res.explanation || q.question })
@@ -484,7 +487,6 @@ export default function CoworkMode({
       { role: 'user', text: shownAs || prompt, time: Date.now(), ...(imgs.length ? { imageCount: imgs.length } : {}) },
       { role: 'assistant', id, text: '', phase: 'thinking', now: 'Thinking', steps: [], events: [], changed: [], time: Date.now() },
     ])
-    if (history.length === 0 && /^new session$/i.test(projectTitle || 'New session')) onRename?.(activeId, prompt.slice(0, 40))
     work(id, prompt, imgs, history)
   }
 
@@ -542,14 +544,21 @@ export default function CoworkMode({
 
   const q = search.trim().toLowerCase()
   const list = (sessions || []).filter((s) => !q || (s.title || '').toLowerCase().includes(q))
-  if (recentOrder === 'name') list.sort((a, b) => (a.title || '').localeCompare(b.title || ''))
   const paths = Object.keys(files || {}).filter((p) => !p.endsWith('.gitkeep')).sort()
   const setModel = (m) => setSettings((s) => ({ ...s, model: m }))
   const setThinking = (t) => setSettings((s) => ({ ...s, thinking: t }))
   const setAccent = (k) => setSettings((s) => ({ ...s, theme: k }))
   const toggleWeb = () => { setWeb(!webOn); setWebOn(!webOn) }
-  const openSearch = () => { setFolded(false); setSearchOpen((o) => !o) }
   const title = (sessions || []).find((s) => s.id === activeId)?.title || 'New session'
+  // newest first, under the day they were last used
+  const dayStart = new Date().setHours(0, 0, 0, 0)
+  const whenLabel = (t) => (t >= dayStart ? 'Today' : t >= dayStart - 86400000 ? 'Yesterday' : t >= dayStart - 6 * 86400000 ? 'This week' : 'Earlier')
+  const groups = []
+  for (const x of [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, folded ? 7 : undefined)) {
+    const label = whenLabel(x.updatedAt || 0)
+    if (groups[groups.length - 1]?.[0] !== label) groups.push([label, []])
+    groups[groups.length - 1][1].push(x)
+  }
   const face = avatar
     ? <img className="cw-avatar" src={avatar} alt="" referrerPolicy="no-referrer" />
     : <span className="cw-avatar">{(name[0] || '?').toUpperCase()}</span>
@@ -608,88 +617,70 @@ export default function CoworkMode({
 
   return (
     <div className={`cw ${folded ? 'folded' : ''}`} data-cw={light ? 'light' : 'dark'}>
-      <div className="cw-bg" aria-hidden="true" />
-
       <aside className={`cw-side ${navOpen ? 'open' : ''}`}>
-        <div className="cw-bar">
-          <span className="cw-anchor">
-            <button className="cw-icon" title="Menu" onClick={() => setMenu(menu === 'app' ? null : 'app')}><Icon name="menu" size={17} /></button>
-            <Menu open={menu === 'app'} onClose={() => setMenu(null)} className="left">
-              <button onClick={newChat}><Icon name="plus" size={15} /> New chat</button>
-              <button onClick={onChooseFolder}><Icon name="folder" size={15} /> Open folder</button>
-              <button onClick={() => setShowFiles(true)}><Icon name="file" size={15} /> Show project files</button>
-              <button disabled={running} onClick={() => onMode('code')}><Icon name="command" size={15} /> Go to code editor</button>
-              <button onClick={() => setLight((l) => !l)}><Icon name="gem" size={15} /> {light ? 'Dark theme' : 'Light theme'}</button>
-              <button onClick={onSettings}><Icon name="settings" size={15} /> Settings</button>
-            </Menu>
-          </span>
+        <div className="cw-head">
+          <span className="cw-mark" aria-hidden="true"><i /></span>
+          <b className="cw-name">ION Qoders</b>
           <button className="cw-icon" title={folded ? 'Open sidebar' : 'Collapse sidebar'} onClick={() => { setFolded((f) => !f); setNavOpen(false) }}>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></svg>
           </button>
-          <button className="cw-icon cw-hide" title="Back" disabled={running || !nav.current.back.length} onClick={() => step(nav.current.back, nav.current.fwd)}><Icon name="back" size={16} /></button>
-          <button className="cw-icon cw-hide cw-flip" title="Forward" disabled={running || !nav.current.fwd.length} onClick={() => step(nav.current.fwd, nav.current.back)}><Icon name="back" size={16} /></button>
-          <span className="cw-grow cw-hide" />
-          <div className="cw-seg cw-hide">
-            <button className="on" title="Chats"><Icon name="chat" size={15} /></button>
-            <button title={running ? 'Wait for the job to finish' : 'Code editor'} disabled={running} onClick={() => onMode('code')}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" /></svg>
-            </button>
-          </div>
         </div>
 
-        <button className="cw-nav" onClick={newChat} disabled={running} title="New chat"><Icon name="plus" size={16} /><span>New</span></button>
-        <button className={`cw-nav ${searchOpen ? 'on' : ''}`} onClick={openSearch} title="Search"><Icon name="search" size={16} /><span>Search</span></button>
-        {searchOpen && !folded && <input className="cw-search" autoFocus placeholder="Search your chats" value={search} onChange={(e) => setSearch(e.target.value)} />}
-        <button className="cw-nav" onClick={onChooseFolder} title="Project folder"><Icon name="folder" size={16} /><span>Projects</span></button>
-        <button className={`cw-nav ${showFiles ? 'on' : ''}`} onClick={() => setShowFiles((v) => !v)} title="Project files"><Icon name="file" size={16} /><span>Your files</span><em>{paths.length}</em></button>
-        <button className="cw-nav" onClick={onSettings} title="Plugins"><Icon name="pkg" size={16} /><span>Plugins</span></button>
-
-        <div className="cw-label">
-          <span>Chats</span>
-          <span className="cw-anchor">
-            <button className="cw-icon sm" title="Sort" onClick={() => setMenu(menu === 'sort' ? null : 'sort')}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
-            </button>
-            <Menu open={menu === 'sort'} onClose={() => setMenu(null)}>
-              <button onClick={() => setRecentOrder('new')}>{recentOrder === 'new' ? '✓ ' : ''}Most recent</button>
-              <button onClick={() => setRecentOrder('name')}>{recentOrder === 'name' ? '✓ ' : ''}By name</button>
-            </Menu>
-          </span>
+        <div className="cw-switch">
+          <button className="on" title="Chats"><Icon name="chat" size={15} /><span>Chats</span></button>
+          <button title={running ? 'Wait for the job to finish' : 'Code editor'} disabled={running} onClick={() => onMode('code')}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" /></svg>
+            <span>Code</span>
+          </button>
         </div>
+
+        <button className="cw-new" onClick={newChat} disabled={running} title="New chat"><Icon name="plus" size={16} /><span>New chat</span></button>
+
+        {folded ? (
+          <button className="cw-icon cw-rail-search" title="Search your chats" onClick={() => { setFolded(false); setTimeout(() => searchRef.current?.focus(), 60) }}><Icon name="search" size={16} /></button>
+        ) : (
+          <label className="cw-searchbox">
+            <Icon name="search" size={14} />
+            <input ref={searchRef} placeholder="Search your chats" value={search} onChange={(e) => setSearch(e.target.value)} />
+            {search && <button title="Clear" onClick={() => setSearch('')}><Icon name="close" size={12} /></button>}
+          </label>
+        )}
+
         <div className="cw-recents">
-          {list.length === 0 && <div className="cw-none">No chats found</div>}
-          {list.map((s) => (
-            <div key={s.id} className={`cw-recent ${s.id === activeId ? 'on' : ''}`} onClick={() => go(s.id)}>
-              {renaming === s.id ? (
-                <input autoFocus defaultValue={s.title} onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => { onRename?.(s.id, e.target.value.trim() || s.title); setRenaming(null) }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setRenaming(null) }} />
-              ) : (
-                <>
-                  <i className="cw-bullet" />
-                  <span className="cw-recent-t">{s.title || 'New session'}</span>
-                  <span className="cw-recent-a">
-                    <button title="Rename" onClick={(e) => { e.stopPropagation(); setRenaming(s.id) }}><Icon name="edit" size={13} /></button>
-                    <button title="Delete" disabled={running} onClick={(e) => { e.stopPropagation(); if (window.confirm('Delete this chat and its files?')) onDelete(s.id) }}><Icon name="trash" size={13} /></button>
-                  </span>
-                </>
-              )}
+          {list.length === 0 && !folded && <div className="cw-none">No chats found</div>}
+          {groups.map(([label, items]) => (
+            <div key={label} className="cw-group">
+              {!folded && <div className="cw-label">{label}</div>}
+              {items.map((s) => (
+                <div key={s.id} className={`cw-recent ${s.id === activeId ? 'on' : ''}`} onClick={() => go(s.id)} title={s.title}>
+                  {folded ? (
+                    <span className="cw-initial">{(s.title || 'N').trim().charAt(0).toUpperCase()}</span>
+                  ) : renaming === s.id ? (
+                    <input autoFocus defaultValue={s.title} onClick={(e) => e.stopPropagation()}
+                      onBlur={(e) => { onRename?.(s.id, e.target.value.trim() || s.title); setRenaming(null) }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setRenaming(null) }} />
+                  ) : (
+                    <>
+                      <span className="cw-recent-t">{s.title || 'New session'}</span>
+                      <span className="cw-recent-a">
+                        <button title="Rename" onClick={(e) => { e.stopPropagation(); setRenaming(s.id) }}><Icon name="edit" size={13} /></button>
+                        <button title="Delete" disabled={running} onClick={(e) => { e.stopPropagation(); if (window.confirm('Delete this chat and its files?')) onDelete(s.id) }}><Icon name="trash" size={13} /></button>
+                      </span>
+                    </>
+                  )}
+                </div>
+              ))}
             </div>
           ))}
         </div>
 
         <div className="cw-user cw-anchor">
-          {user ? (
-            <button className="cw-account" onClick={() => setMenu(menu === 'account' ? null : 'account')} title={user.email}>
-              {face}
-              <span className="cw-who"><b>{fullName}</b><small>{user.email}</small></span>
-              <span className="cw-plan">{planName || 'Free'}</span>
-            </button>
-          ) : (
-            <button className="cw-nav" onClick={onLogin}><Icon name="user" size={16} /><span>Sign in</span></button>
-          )}
+          <button className="cw-account" onClick={() => setMenu(menu === 'account' ? null : 'account')} title={user?.email || 'Account'}>
+            {face}
+            <span className="cw-who"><b>{fullName || 'Guest'}</b><small>{user?.email || 'Not signed in'}</small></span>
+            <span className="cw-plan">{planName || 'Free'}</span>
+          </button>
           <Menu open={menu === 'account'} onClose={() => setMenu(null)} className="up left wide">
-            <div className="cw-menu-head">{face}<span className="cw-who"><b>{fullName}</b><small>{user?.email}</small></span></div>
             <div className="cw-accents" onClick={(e) => e.stopPropagation()}>
               {Object.entries(THEMES).map(([k, t]) => (
                 <button key={k} className={settings.theme === k ? 'on' : ''} style={{ '--c': t.accent }} onClick={() => setAccent(k)} aria-label={t.label} title={t.label} />
@@ -697,8 +688,12 @@ export default function CoworkMode({
             </div>
             <button onClick={() => setLight((l) => !l)}><Icon name="gem" size={15} /> {light ? 'Dark theme' : 'Light theme'}</button>
             <button onClick={onSettings}><Icon name="settings" size={15} /> Settings</button>
-            <button onClick={onUpgrade}><Icon name="star" size={15} /> Upgrade plan</button>
-            <button onClick={() => signOut()}><Icon name="logout" size={15} /> Sign out</button>
+            {user ? (
+              <>
+                <button onClick={onUpgrade}><Icon name="star" size={15} /> Upgrade plan</button>
+                <button onClick={() => signOut()}><Icon name="logout" size={15} /> Sign out</button>
+              </>
+            ) : <button onClick={onLogin}><Icon name="user" size={15} /> Sign in</button>}
           </Menu>
         </div>
       </aside>
@@ -706,7 +701,7 @@ export default function CoworkMode({
       <main className="cw-main">
         <header className="cw-top">
           <div className="cw-top-left">
-            <button className="cw-icon cw-burger" onClick={() => setNavOpen((o) => !o)} title="Menu"><Icon name="menu" size={18} /></button>
+            <button className="cw-icon cw-burger" onClick={() => { setFolded(false); setNavOpen((o) => !o) }} title="Sidebar"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16" /></svg></button>
             <span className="cw-title">{title}</span>
             <span className="cw-anchor">
               <button className="cw-icon" onClick={() => setMenu(menu === 'title' ? null : 'title')} title="Chat options"><Icon name="dots" size={16} /></button>
@@ -761,7 +756,7 @@ export default function CoworkMode({
                       {cut && <div className="cw-answer">This job was interrupted. Send “continue” to carry on.</div>}
                       {!live && m.text && <div className={`cw-answer ${m.phase === 'error' ? 'err' : ''}`}><RichText text={m.text} /></div>}
                       {m.shots?.length > 0 && <Shots shots={m.shots} light={light} />}
-                      {!live && m.check && <p className="cw-check">{checkText(m.check)}</p>}
+                      {!live && noteText(m.check) && <p className="cw-check">{noteText(m.check)}</p>}
                       {m.changed?.length > 0 && (
                         <div className="cw-changed">
                           {m.changed.map((c) => (

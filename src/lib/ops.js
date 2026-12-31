@@ -70,6 +70,47 @@ export const fixFlat = (t) => {
   return t.split('\n').map((l) => (l.length > 200 && (l.match(/\\n/g) || []).length >= 3 && /[;{}>)]\\n/.test(l) ? un(l) : l)).join('\n')
 }
 
+// ---------- never let an edit quietly empty a file ----------
+const COMMENTS = /\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->|^[ \t]*\/\/[^\n]*$/gm
+/** What is left of a file once comments and blank space are gone. */
+export const realContent = (t, path = '') => {
+  let out = String(t ?? '').replace(COMMENTS, '')
+  if (/\.(py|sh|rb|ya?ml|toml)$/i.test(path)) out = out.replace(/^[ \t]*#[^\n]*$/gm, '')
+  return out.replace(/\s+/g, '')
+}
+// a comment standing in for code the model did not want to type again
+const STANDIN = /(\/\*|\/\/|<!--|^\s*#)[^\n]{0,80}((rest|remainder) of (the |your |this )?[^\n]{0,30}(code|styles?|css|file|content|markup|functions?|component|page|logic|html|script)|(existing|previous|original|other|remaining) (code|styles?|css|content|markup|functions?|rules)[^\n]{0,30}(here|unchanged|remains?|stays?|as before|\.\.\.|…)|(code|styles?|css|content|everything else)[^\n]{0,20}(unchanged|remains the same|stays the same|same as before|goes here))/im
+
+/** Why writing `after` over `before` would destroy the file, or '' when it is a normal change. */
+export function wipeReason(before, after, path = '') {
+  const b = String(before ?? ''), a = String(after ?? '')
+  if (b.startsWith('data:')) return ''
+  const had = realContent(b, path).length
+  if (had < 80) return ''
+  const has = realContent(a, path).length
+  if (!has) return 'it would have left the file empty (nothing but comments or blank lines)'
+  if (has < had * 0.7 && STANDIN.test(a) && !STANDIN.test(b)) return 'it replaced real code with a note such as “rest unchanged”'
+  return ''
+}
+
+/** Splits operations into the ones that are safe to apply and the ones that would wipe a file. */
+export function guardOps(files, ops) {
+  const good = [], blocked = []
+  const now = { ...files } // later operations see what earlier ones wrote
+  for (const op of Array.isArray(ops) ? ops : []) {
+    if (!op || typeof op.path !== 'string') continue
+    if (op.type === 'delete_file') delete now[op.path]
+    else if (op.type !== 'rename_file') {
+      const { before, after } = resolveOp(now, op)
+      const why = now[op.path] ? wipeReason(before, after, op.path) : ''
+      if (why) { blocked.push({ path: op.path, why }); continue }
+      now[op.path] = { content: after }
+    }
+    good.push(op)
+  }
+  return { good, blocked }
+}
+
 export function resolveOp(files, op) {
   const existing = files?.[op.path]
   const before = existing?.content ?? ''
